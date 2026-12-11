@@ -209,6 +209,17 @@ integrations are tracked separately and are not part of this phase.
       that names that date, never promoted to a guessed time. Both editors still
       cover the day/week/month/year model and the due/defer and
       assigned/completion choices.
+- [x] **Daily routines** — habits with several checks per scheduled day
+      (“brush teeth” 3×, “shower” 2×) live in the shared model: weekday mask,
+      start/end dates, pause/resume, checks bucketed by local date, streaks
+      that skip unscheduled days, one undoable command per check. GUI dots
+      panel, `routine` CLI and MCP routine tools share the same state.
+- [x] **Pomodoro timer and side island** — a complete focus/short/long-break
+      cycle in the library (configurable lengths, cycles per long break,
+      auto-start switches, linked task, pause/resume/skip/stop/reset), a
+      Pomodoro panel and status-bar countdown, plus a floating side island
+      pinned to the left or right screen edge showing the countdown,
+      today's routine checks and the next due task, expandable on click.
 - [ ] **Capture integrations** — Mail Drop, Mac clippings, Mac share, and
       OmniOutliner or plain-text outline paste with hierarchy preserved.
       Outline paste landed (2026-12-02): `⌘⇧V` in the task list and the

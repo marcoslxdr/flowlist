@@ -10,9 +10,12 @@ use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, BTreeSet, HashSet};
 
 use crate::error::{Error, Result};
-use crate::ids::{ChecklistId, ContainerId, FolderId, PerspectiveId, ProjectId, TagId, TaskId};
+use crate::ids::{
+    ChecklistId, ContainerId, FolderId, PerspectiveId, ProjectId, RoutineId, TagId, TaskId,
+};
 use crate::model::{
-    Folder, Geo, Perspective, Project, ProjectStatus, RepeatEnd, Settings, Tag, TagStatus, Task,
+    Folder, Geo, Perspective, PomodoroState, Project, ProjectStatus, RepeatEnd, Routine, Settings,
+    Tag, TagStatus, Task,
 };
 use crate::time::{Stamp, now};
 
@@ -21,6 +24,7 @@ pub type ProjectMap = BTreeMap<ProjectId, Project>;
 pub type FolderMap = BTreeMap<FolderId, Folder>;
 pub type TagMap = BTreeMap<TagId, Tag>;
 pub type PerspectiveMap = BTreeMap<PerspectiveId, Perspective>;
+pub type RoutineMap = BTreeMap<RoutineId, Routine>;
 
 /// One task whose stored dates violate its container's dates.
 #[derive(Clone, Debug)]
@@ -48,6 +52,13 @@ pub struct Db {
     pub tags: TagMap,
     #[serde(default)]
     pub perspectives: PerspectiveMap,
+    /// Daily routines (habits with N checks per scheduled day). Keyed like
+    /// every other entity; ULID order is creation order.
+    #[serde(default)]
+    pub routines: RoutineMap,
+    /// The shared pomodoro timer state; its lengths live in `settings`.
+    #[serde(default)]
+    pub pomodoro: PomodoroState,
     /// Projects and folders at the top level of the library.
     #[serde(default)]
     pub root: Vec<ContainerId>,
@@ -127,6 +138,8 @@ impl Db {
             folders: BTreeMap::new(),
             tags: BTreeMap::new(),
             perspectives: BTreeMap::new(),
+            routines: BTreeMap::new(),
+            pomodoro: PomodoroState::default(),
             root: Vec::new(),
             tag_roots: Vec::new(),
             inbox_order: Vec::new(),
@@ -152,6 +165,18 @@ impl Db {
         self.tasks
             .get_mut(id)
             .ok_or_else(|| Error::not_found(TaskId::label(), id.to_string()))
+    }
+
+    pub fn routine(&self, id: &RoutineId) -> Result<&Routine> {
+        self.routines
+            .get(id)
+            .ok_or_else(|| Error::not_found(RoutineId::label(), id.to_string()))
+    }
+
+    pub fn routine_mut(&mut self, id: &RoutineId) -> Result<&mut Routine> {
+        self.routines
+            .get_mut(id)
+            .ok_or_else(|| Error::not_found(RoutineId::label(), id.to_string()))
     }
 
     pub fn project(&self, id: &ProjectId) -> Result<&Project> {
@@ -225,6 +250,15 @@ impl Db {
             self.tasks.keys().map(|id| id.as_str()),
         )
         .map(TaskId::from)
+    }
+
+    pub fn resolve_routine(&self, prefix: &str) -> Result<RoutineId> {
+        Self::resolve_ids(
+            prefix,
+            RoutineId::label(),
+            self.routines.keys().map(|id| id.as_str()),
+        )
+        .map(RoutineId::from)
     }
 
     pub fn resolve_project(&self, prefix: &str) -> Result<ProjectId> {
@@ -1668,6 +1702,27 @@ impl Db {
                     "project {id} has a review interval outside 1–365"
                 ));
             }
+        }
+        for (id, routine) in &self.routines {
+            if id != &routine.id {
+                problems.push(format!(
+                    "routine map key {id} does not match id {}",
+                    routine.id
+                ));
+            }
+            if let Err(message) = routine.validate() {
+                problems.push(format!("routine {id}: {message}"));
+            }
+        }
+        if let Err(message) = self.pomodoro.validate(&self.settings.pomodoro) {
+            problems.push(format!("pomodoro: {message}"));
+        }
+        if let Some(task_id) = &self.pomodoro.task_id
+            && !self.tasks.contains_key(task_id)
+        {
+            problems.push(format!(
+                "pomodoro is linked to missing task {task_id}"
+            ));
         }
         if !(1..=365).contains(&self.settings.default_review_days) {
             problems.push("settings default review days is outside 1–365".to_string());

@@ -79,6 +79,8 @@ impl View {
         match self {
             View::Builtin(BuiltinPerspective::Inbox) => "",
             View::Builtin(BuiltinPerspective::Today) => "",
+            View::Builtin(BuiltinPerspective::Routines) => "",
+            View::Builtin(BuiltinPerspective::Pomodoro) => "",
             View::Builtin(BuiltinPerspective::Projects) => "",
             View::Builtin(BuiltinPerspective::Forecast) => "",
             View::Builtin(BuiltinPerspective::Flagged) => "",
@@ -109,6 +111,8 @@ impl View {
                 BuiltinPerspective::Archive
                     | BuiltinPerspective::Review
                     | BuiltinPerspective::Nearby
+                    | BuiltinPerspective::Routines
+                    | BuiltinPerspective::Pomodoro
             )
         )
     }
@@ -454,6 +458,13 @@ pub struct Session {
     /// Close the capture panel after ⌘⇧V files a pasted outline. Per device.
     #[serde(default)]
     pub close_capture_after_paste: Option<bool>,
+    /// Whether the floating side island is open. Per device, like the
+    /// capture panel: it is a window, not library content.
+    #[serde(default)]
+    pub island_open: Option<bool>,
+    /// Which screen edge the island hugs: `left` or `right`. Per device.
+    #[serde(default)]
+    pub island_side: Option<String>,
     /// Due-date reminders on this machine. Per device, not per library.
     #[serde(default)]
     pub notifications: Option<bool>,

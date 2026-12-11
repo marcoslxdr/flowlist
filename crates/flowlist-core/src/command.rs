@@ -8,11 +8,13 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use crate::db::{ContainerPosition, DateConflict, Db, OrderKey, Position};
 use crate::error::{Error, Result};
-use crate::ids::{ChecklistId, ContainerId, FolderId, PerspectiveId, ProjectId, TagId, TaskId};
+use crate::ids::{
+    ChecklistId, ContainerId, FolderId, PerspectiveId, ProjectId, RoutineId, TagId, TaskId,
+};
 use crate::model::{
-    ChecklistItem, DefaultNotification, Folder, Geo, IconSpec, Perspective, Priority, Project,
-    ProjectKind, ProjectStatus, RepeatEnd, RepeatMode, RepeatRule, Tag, TagStatus, Task,
-    TaskAlert, increment_repeat_title,
+    ChecklistItem, DefaultNotification, Folder, Geo, IconSpec, Perspective, PomodoroConfig,
+    PomodoroEvent, PomodoroState, Priority, Project, ProjectKind, ProjectStatus, RepeatEnd,
+    RepeatMode, RepeatRule, Routine, Tag, TagStatus, Task, TaskAlert, increment_repeat_title,
 };
 use crate::time::{Stamp, local_date, now};
 
@@ -262,6 +264,72 @@ pub struct TagPatch {
     pub status: Option<TagStatus>,
     #[serde(deserialize_with = "deserialize_double_option")]
     pub location: Option<Option<Geo>>,
+}
+
+fn default_routine_weekdays() -> u8 {
+    crate::model::routine::EVERY_DAY
+}
+
+fn default_checks_per_day() -> u32 {
+    1
+}
+
+/// Create one routine. Check counts above 1 are the point: "brush teeth"
+/// expects three checks on every scheduled day.
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct NewRoutine {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub id: Option<RoutineId>,
+    pub title: String,
+    #[serde(default)]
+    pub notes: String,
+    #[serde(default = "default_checks_per_day")]
+    pub checks_per_day: u32,
+    /// Weekday mask, Monday first (bit 0 = Monday).
+    #[serde(default = "default_routine_weekdays")]
+    pub weekdays: u8,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub start_date: Option<NaiveDate>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub end_date: Option<NaiveDate>,
+    #[serde(default = "default_true")]
+    pub active: bool,
+}
+
+impl NewRoutine {
+    pub fn new(title: impl Into<String>) -> Self {
+        Self {
+            id: None,
+            title: title.into(),
+            notes: String::new(),
+            checks_per_day: 1,
+            weekdays: crate::model::routine::EVERY_DAY,
+            start_date: None,
+            end_date: None,
+            active: true,
+        }
+    }
+
+    pub fn with_checks_per_day(mut self, checks: u32) -> Self {
+        self.checks_per_day = checks;
+        self
+    }
+}
+
+/// Edit one routine. Date fields use the double-option convention: a present
+/// `null` clears the bound, an absent field leaves it alone.
+#[derive(Clone, Debug, Default, Serialize, Deserialize)]
+#[serde(default)]
+pub struct RoutinePatch {
+    pub title: Option<String>,
+    pub notes: Option<String>,
+    pub checks_per_day: Option<u32>,
+    pub weekdays: Option<u8>,
+    pub active: Option<bool>,
+    #[serde(deserialize_with = "deserialize_double_option")]
+    pub start_date: Option<Option<NaiveDate>>,
+    #[serde(deserialize_with = "deserialize_double_option")]
+    pub end_date: Option<Option<NaiveDate>>,
 }
 
 #[derive(Clone, Debug, Default, Serialize, Deserialize)]
@@ -529,6 +597,54 @@ pub enum Command {
     DeletePerspective {
         id: PerspectiveId,
     },
+    CreateRoutine(NewRoutine),
+    UpdateRoutine {
+        id: RoutineId,
+        patch: RoutinePatch,
+    },
+    DeleteRoutine {
+        id: RoutineId,
+    },
+    /// Record one more check for a routine on a local date.
+    CheckRoutine {
+        id: RoutineId,
+        date: NaiveDate,
+    },
+    /// Remove the most recent check for a routine on a local date.
+    UncheckRoutine {
+        id: RoutineId,
+        date: NaiveDate,
+    },
+    /// Set the effective checks for a routine on a local date (GUI dots).
+    SetRoutineChecks {
+        id: RoutineId,
+        date: NaiveDate,
+        count: u32,
+    },
+    /// Start or resume the armed pomodoro phase, optionally (re)linking the
+    /// task being focused. `None` keeps the current link.
+    PomodoroStart {
+        task: Option<TaskId>,
+    },
+    /// Clear the linked task without touching the timer or the set.
+    PomodoroUnlinkTask,
+    PomodoroPause,
+    PomodoroResume,
+    /// Move to the next phase now. A skipped focus does not count.
+    PomodoroSkip,
+    /// Re-arm the current phase without losing the set.
+    PomodoroStop,
+    /// `all: false` re-arms the current phase; `all: true` starts a new set
+    /// (cycle 1, no completions, no linked task).
+    PomodoroReset {
+        all: bool,
+    },
+    /// Advance the timer if its running phase has run out. Callers must
+    /// only execute this when due — every execution is a history snapshot.
+    PomodoroTick,
+    PomodoroSetConfig {
+        config: PomodoroConfig,
+    },
     UpdateSettings(SettingsPatch),
     Import {
         db: Db,
@@ -648,6 +764,10 @@ impl Command {
         let perspective_name = |id: &PerspectiveId| {
             db.and_then(|db| db.perspectives.get(id))
                 .map(|perspective| perspective.name.clone())
+        };
+        let routine_name = |id: &RoutineId| {
+            db.and_then(|db| db.routines.get(id))
+                .map(|routine| routine.title.clone())
         };
 
         match self {
@@ -791,6 +911,42 @@ impl Command {
                 Some(name) => format!("Delete perspective “{name}”"),
                 None => "Delete perspective".to_string(),
             },
+            Command::CreateRoutine(routine) => format!("Add routine “{}”", routine.title),
+            Command::UpdateRoutine { id, .. } => match routine_name(id) {
+                Some(name) => format!("Edit routine “{name}”"),
+                None => "Edit routine".to_string(),
+            },
+            Command::DeleteRoutine { id } => match routine_name(id) {
+                Some(name) => format!("Delete routine “{name}”"),
+                None => "Delete routine".to_string(),
+            },
+            Command::CheckRoutine { id, .. } => match routine_name(id) {
+                Some(name) => format!("Check “{name}”"),
+                None => "Check routine".to_string(),
+            },
+            Command::UncheckRoutine { id, .. } => match routine_name(id) {
+                Some(name) => format!("Uncheck “{name}”"),
+                None => "Uncheck routine".to_string(),
+            },
+            Command::SetRoutineChecks { id, .. } => match routine_name(id) {
+                Some(name) => format!("Set checks for “{name}”"),
+                None => "Set routine checks".to_string(),
+            },
+            Command::PomodoroStart { .. } => "Start pomodoro".to_string(),
+            Command::PomodoroUnlinkTask => "Unlink pomodoro task".to_string(),
+            Command::PomodoroPause => "Pause pomodoro".to_string(),
+            Command::PomodoroResume => "Resume pomodoro".to_string(),
+            Command::PomodoroSkip => "Skip pomodoro phase".to_string(),
+            Command::PomodoroStop => "Stop pomodoro".to_string(),
+            Command::PomodoroReset { all } => {
+                if *all {
+                    "Reset pomodoro".to_string()
+                } else {
+                    "Restart pomodoro phase".to_string()
+                }
+            }
+            Command::PomodoroTick => "Pomodoro phase complete".to_string(),
+            Command::PomodoroSetConfig { .. } => "Change pomodoro settings".to_string(),
             Command::UpdateSettings(_) => "Change settings".to_string(),
             Command::Import { mode, .. } => match mode {
                 ImportMode::Replace => "Import library".to_string(),
@@ -888,8 +1044,8 @@ impl Command {
                 let mut moved: Option<(Option<ProjectId>, Option<TaskId>)> = None;
                 let dates_changed =
                     patch.due.is_some() || patch.defer.is_some() || patch.planned.is_some();
-                let fullscreen_touched = patch.fullscreen_notifications.is_some()
-                    || patch.fullscreen_reminder.is_some();
+                let fullscreen_touched =
+                    patch.fullscreen_notifications.is_some() || patch.fullscreen_reminder.is_some();
                 {
                     let task = db.task_mut(&id)?;
                     if let Some(title) = patch.title {
@@ -1715,9 +1871,7 @@ impl Command {
                         // Changing the cadence moves the next review with it
                         // unless the caller also supplied an explicit date.
                         if patch.next_review.is_none() {
-                            let base = project
-                                .last_reviewed
-                                .unwrap_or_else(|| local_date(at));
+                            let base = project.last_reviewed.unwrap_or_else(|| local_date(at));
                             project.next_review = base
                                 .checked_add_signed(chrono::Duration::days(
                                     project.review_interval_days as i64,
@@ -2308,6 +2462,263 @@ impl Command {
                     format!("Perspective “{name}” deleted")
                 });
             }
+            Command::CreateRoutine(new_routine) => {
+                let title = new_routine.title.trim();
+                if title.is_empty() {
+                    return Err(Error::invalid("routine title cannot be empty"));
+                }
+                let mut routine = Routine::new(title.to_string());
+                if let Some(id) = new_routine.id.clone() {
+                    if db.routines.contains_key(&id) {
+                        return Err(Error::invalid(format!("routine {id} already exists")));
+                    }
+                    routine.id = id;
+                }
+                routine.notes = new_routine.notes;
+                routine.checks_per_day = new_routine.checks_per_day;
+                routine.weekdays = new_routine.weekdays;
+                routine.start_date = new_routine.start_date;
+                routine.end_date = new_routine.end_date;
+                routine.active = new_routine.active;
+                routine.created_at = at;
+                routine.updated_at = at;
+                ensure_routine_valid(&routine)?;
+                let id = routine.id.clone();
+                outcome.message = Some(format!("Routine “{title}” added"));
+                outcome.created.push(id.to_string());
+                db.routines.insert(id, routine);
+                db.touch();
+            }
+            Command::UpdateRoutine { id, patch } => {
+                let mut routine = db.routine(&id)?.clone();
+                if let Some(title) = patch.title {
+                    let title = title.trim();
+                    if title.is_empty() {
+                        return Err(Error::invalid("routine title cannot be empty"));
+                    }
+                    routine.title = title.to_string();
+                }
+                if let Some(notes) = patch.notes {
+                    routine.notes = notes;
+                }
+                if let Some(checks) = patch.checks_per_day {
+                    routine.checks_per_day = checks;
+                }
+                if let Some(weekdays) = patch.weekdays {
+                    routine.weekdays = weekdays;
+                }
+                if let Some(active) = patch.active {
+                    routine.active = active;
+                }
+                if let Some(start) = patch.start_date {
+                    routine.start_date = start;
+                }
+                if let Some(end) = patch.end_date {
+                    routine.end_date = end;
+                }
+                ensure_routine_valid(&routine)?;
+                routine.updated_at = at;
+                let title = routine.title.clone();
+                *db.routine_mut(&id)? = routine;
+                db.touch();
+                outcome.affected.push(id.to_string());
+                outcome.message = Some(format!("Routine “{title}” updated"));
+            }
+            Command::DeleteRoutine { id } => {
+                let title = db.routine(&id)?.title.clone();
+                db.routines.remove(&id);
+                db.touch();
+                outcome.affected.push(id.to_string());
+                outcome.message = Some(format!("Routine “{title}” deleted"));
+            }
+            Command::CheckRoutine { id, date } => {
+                let routine = db.routine_mut(&id)?;
+                if !routine.is_scheduled_on(date) {
+                    return Err(Error::invalid(format!(
+                        "routine “{}” is not scheduled on {date}",
+                        routine.title
+                    )));
+                }
+                let was_complete = routine.is_complete_on(date);
+                let title = routine.title.clone();
+                routine.check(date, at);
+                let status = routine.status_on(date);
+                db.touch();
+                outcome.affected.push(id.to_string());
+                outcome.message = Some(if was_complete {
+                    format!(
+                        "“{title}” is already complete today ({}/{})",
+                        status.done, status.target
+                    )
+                } else if status.complete {
+                    format!(
+                        "“{title}” complete today — {}/{} checks",
+                        status.done, status.target
+                    )
+                } else {
+                    format!(
+                        "“{title}” checked ({}/{} today)",
+                        status.done, status.target
+                    )
+                });
+            }
+            Command::UncheckRoutine { id, date } => {
+                let routine = db.routine_mut(&id)?;
+                routine.uncheck(date);
+                let status = routine.status_on(date);
+                let title = routine.title.clone();
+                db.touch();
+                outcome.affected.push(id.to_string());
+                outcome.message = Some(format!(
+                    "“{title}” unchecked ({}/{} on {})",
+                    status.done, status.target, status.date
+                ));
+            }
+            Command::SetRoutineChecks { id, date, count } => {
+                let routine = db.routine_mut(&id)?;
+                if count > 0 && !routine.is_scheduled_on(date) {
+                    return Err(Error::invalid(format!(
+                        "routine “{}” is not scheduled on {date}",
+                        routine.title
+                    )));
+                }
+                routine.set_checks(date, count, at);
+                let status = routine.status_on(date);
+                let title = routine.title.clone();
+                db.touch();
+                outcome.affected.push(id.to_string());
+                outcome.message = Some(format!(
+                    "“{title}” {}/{} checks on {}",
+                    status.done, status.target, status.date
+                ));
+            }
+            Command::PomodoroStart { task } => {
+                if let Some(task_id) = &task {
+                    db.task(task_id)?;
+                }
+                let config = db.settings.pomodoro.clone();
+                let was_paused = db.pomodoro.status == crate::model::PomodoroStatus::Paused;
+                db.pomodoro.start(&config, at, task.clone());
+                db.touch();
+                if let Some(task_id) = &task {
+                    outcome.affected.push(task_id.to_string());
+                }
+                outcome.message = Some(format!(
+                    "{} — {} {}",
+                    if was_paused {
+                        "Pomodoro resumed"
+                    } else {
+                        "Pomodoro started"
+                    },
+                    db.pomodoro.phase.label(),
+                    db.pomodoro.format_remaining(at, &config)
+                ));
+            }
+            Command::PomodoroUnlinkTask => {
+                db.pomodoro.task_id = None;
+                db.touch();
+                outcome.message = Some("Pomodoro task unlinked".to_string());
+            }
+            Command::PomodoroPause => {
+                let config = db.settings.pomodoro.clone();
+                if db.pomodoro.status != crate::model::PomodoroStatus::Running {
+                    outcome.message = Some("Pomodoro is not running".to_string());
+                } else {
+                    db.pomodoro.pause(at);
+                    db.touch();
+                    outcome.message = Some(format!(
+                        "Pomodoro paused — {} {}",
+                        db.pomodoro.phase.label(),
+                        db.pomodoro.format_remaining(at, &config)
+                    ));
+                }
+            }
+            Command::PomodoroResume => {
+                let config = db.settings.pomodoro.clone();
+                match db.pomodoro.status {
+                    crate::model::PomodoroStatus::Paused
+                    | crate::model::PomodoroStatus::Idle
+                    | crate::model::PomodoroStatus::Finished => {
+                        db.pomodoro.start(&config, at, None);
+                        db.touch();
+                        outcome.message = Some(format!(
+                            "Pomodoro resumed — {} {}",
+                            db.pomodoro.phase.label(),
+                            db.pomodoro.format_remaining(at, &config)
+                        ));
+                    }
+                    crate::model::PomodoroStatus::Running => {
+                        outcome.message = Some(format!(
+                            "Pomodoro already running — {} {}",
+                            db.pomodoro.phase.label(),
+                            db.pomodoro.format_remaining(at, &config)
+                        ));
+                    }
+                }
+            }
+            Command::PomodoroSkip => {
+                let config = db.settings.pomodoro.clone();
+                let event = db.pomodoro.skip(&config, at);
+                db.touch();
+                outcome.message = Some(pomodoro_event_message(
+                    &event,
+                    &db.pomodoro,
+                    &config,
+                    at,
+                    true,
+                ));
+            }
+            Command::PomodoroStop => {
+                let config = db.settings.pomodoro.clone();
+                db.pomodoro.stop(&config);
+                db.touch();
+                outcome.message = Some(format!(
+                    "Pomodoro stopped — {} armed at {}",
+                    db.pomodoro.phase.label(),
+                    db.pomodoro.format_remaining(at, &config)
+                ));
+            }
+            Command::PomodoroReset { all } => {
+                let config = db.settings.pomodoro.clone();
+                if all {
+                    db.pomodoro.reset(&config);
+                } else {
+                    db.pomodoro.stop(&config);
+                }
+                db.touch();
+                outcome.message = Some(format!(
+                    "Pomodoro reset — {} armed at {}",
+                    db.pomodoro.phase.label(),
+                    db.pomodoro.format_remaining(at, &config)
+                ));
+            }
+            Command::PomodoroTick => {
+                let config = db.settings.pomodoro.clone();
+                if let Some(event) = db.pomodoro.advance_if_due(&config, at) {
+                    db.touch();
+                    outcome.message = Some(pomodoro_event_message(
+                        &event,
+                        &db.pomodoro,
+                        &config,
+                        at,
+                        false,
+                    ));
+                }
+            }
+            Command::PomodoroSetConfig { config } => {
+                config
+                    .validate()
+                    .map_err(|message| Error::invalid(message))?;
+                db.settings.pomodoro = config.clone();
+                if matches!(
+                    db.pomodoro.status,
+                    crate::model::PomodoroStatus::Idle | crate::model::PomodoroStatus::Finished
+                ) {
+                    db.pomodoro.remaining_secs = config.duration_secs(db.pomodoro.phase);
+                }
+                db.touch();
+                outcome.message = Some("Pomodoro settings updated".to_string());
+            }
             Command::UpdateSettings(patch) => {
                 let settings = &mut db.settings;
                 if let Some(value) = patch.default_review_days {
@@ -2386,7 +2797,10 @@ impl Command {
                 db.touch();
                 outcome.message = Some("Settings updated".to_string());
             }
-            Command::Import { db: imported, mode } => {
+            Command::Import {
+                db: mut imported,
+                mode,
+            } => {
                 if imported.tasks.is_empty()
                     && imported.projects.is_empty()
                     && imported.folders.is_empty()
@@ -2396,6 +2810,11 @@ impl Command {
                     return Err(Error::Import(
                         "not a Flowlist library: no importable items".to_string(),
                     ));
+                }
+                if let Some(task_id) = &imported.pomodoro.task_id
+                    && !imported.tasks.contains_key(task_id)
+                {
+                    imported.pomodoro.task_id = None;
                 }
                 imported.validate().map_err(|error| {
                     Error::Import(format!("imported library is invalid: {error}"))
@@ -2418,7 +2837,53 @@ impl Command {
                 }
             }
         }
+        // A command may have removed the task the timer was focused on
+        // (purge, import, …). Drop the dangling link here so validation in
+        // the store never fails an unrelated mutation.
+        if let Some(task_id) = &db.pomodoro.task_id
+            && !db.tasks.contains_key(task_id)
+        {
+            db.pomodoro.task_id = None;
+        }
         Ok(outcome)
+    }
+}
+
+/// Routine validation with the command layer's error type.
+fn ensure_routine_valid(routine: &Routine) -> Result<()> {
+    routine.validate().map_err(Error::invalid)
+}
+
+/// Human message for a pomodoro phase transition, shared by tick and skip.
+fn pomodoro_event_message(
+    event: &PomodoroEvent,
+    state: &PomodoroState,
+    config: &PomodoroConfig,
+    at: DateTime<Utc>,
+    skipped: bool,
+) -> String {
+    match event {
+        PomodoroEvent::Advanced { from, to, counted } => {
+            let verb = if skipped {
+                "Skipped"
+            } else if *counted {
+                "Complete"
+            } else {
+                "Done"
+            };
+            let running = if state.status == crate::model::PomodoroStatus::Running {
+                "running"
+            } else {
+                "ready"
+            };
+            format!(
+                "{verb} {} — {} {} at {}",
+                from.label(),
+                to.label(),
+                running,
+                state.format_remaining(at, config)
+            )
+        }
     }
 }
 

@@ -5,11 +5,11 @@ use serde_json::{Value, json};
 
 use flowlist_core::db::Db;
 use flowlist_core::ids::{ProjectId, TagId, TaskId};
-use flowlist_core::model::{ProjectStatus, TaskAlert};
+use flowlist_core::model::{ProjectStatus, Routine, TaskAlert};
 use flowlist_core::query::Group;
 use flowlist_core::query::availability;
 use flowlist_core::stats::Stats;
-use flowlist_core::time::now;
+use flowlist_core::time::{local_date, now, weekday_short};
 
 pub fn task_value(db: &Db, id: &TaskId) -> Value {
     let Some(task) = db.tasks.get(id) else {
@@ -260,4 +260,83 @@ pub fn tag_status_key(status: flowlist_core::model::TagStatus) -> &'static str {
         TagStatus::OnHold => "on_hold",
         TagStatus::Dropped => "dropped",
     }
+}
+/// One routine plus today's derived status, as shown by the CLI and MCP.
+pub fn routine_value(_db: &Db, routine: &Routine, at: chrono::DateTime<chrono::Utc>) -> Value {
+    let today = local_date(at);
+    let status = routine.status_on(today);
+    let weekdays = [
+        chrono::Weekday::Mon,
+        chrono::Weekday::Tue,
+        chrono::Weekday::Wed,
+        chrono::Weekday::Thu,
+        chrono::Weekday::Fri,
+        chrono::Weekday::Sat,
+        chrono::Weekday::Sun,
+    ]
+    .into_iter()
+    .enumerate()
+    .filter(|(index, _)| routine.weekdays & (1u8 << index) != 0)
+    .map(|(_, day)| weekday_short(day))
+    .collect::<Vec<_>>();
+    let checks_by_date: serde_json::Map<String, Value> = routine
+        .checks
+        .iter()
+        .filter(|(_, stamps)| !stamps.is_empty())
+        .map(|(day, stamps)| (day.clone(), json!(stamps.len())))
+        .collect();
+    json!({
+        "id": routine.id.to_string(),
+        "short_id": routine.id.short(),
+        "title": routine.title,
+        "notes": routine.notes,
+        "checks_per_day": routine.checks_per_day,
+        "weekdays_mask": routine.weekdays,
+        "weekdays": weekdays,
+        "start_date": routine.start_date.map(|date| date.format("%Y-%m-%d").to_string()),
+        "end_date": routine.end_date.map(|date| date.format("%Y-%m-%d").to_string()),
+        "active": routine.active,
+        "date": status.date,
+        "scheduled_today": status.scheduled,
+        "target_today": status.target,
+        "done_today": status.done,
+        "remaining_today": status.remaining,
+        "complete_today": status.complete,
+        "streak": status.streak,
+        "checks_by_date": checks_by_date,
+        "created_at": routine.created_at.to_rfc3339(),
+        "modified_at": routine.updated_at.to_rfc3339(),
+    })
+}
+
+/// The shared pomodoro state plus its config and derived countdown.
+pub fn pomodoro_value(db: &Db, at: chrono::DateTime<chrono::Utc>) -> Value {
+    let state = &db.pomodoro;
+    let config = &db.settings.pomodoro;
+    let remaining = state.remaining_at(at, config);
+    let linked_task = state.task_id.as_ref().and_then(|id| db.tasks.get(id));
+    json!({
+        "phase": state.phase.slug(),
+        "phase_label": state.phase.label(),
+        "status": state.status.slug(),
+        "remaining_secs": remaining,
+        "remaining": state.format_remaining(at, config),
+        "phase_total_secs": state.phase_total_secs(config),
+        "progress": state.progress_at(at, config),
+        "cycle": state.cycle,
+        "completed_focus_sessions": state.completed_focus_sessions,
+        "task_id": state.task_id.as_ref().map(ToString::to_string),
+        "task_short_id": state.task_id.as_ref().map(|id| id.short().to_string()),
+        "task_title": linked_task.map(|task| task.title.clone()),
+        "ends_at": state.ends_at.map(|ends| ends.to_rfc3339()),
+        "started_at": state.started_at.map(|started| started.to_rfc3339()),
+        "config": {
+            "focus_min": config.focus_min,
+            "short_break_min": config.short_break_min,
+            "long_break_min": config.long_break_min,
+            "cycles_before_long_break": config.cycles_before_long_break,
+            "auto_start_breaks": config.auto_start_breaks,
+            "auto_start_focus": config.auto_start_focus,
+        },
+    })
 }

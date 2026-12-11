@@ -34,6 +34,17 @@ working domain and GUI. This page tracks what is implemented and verified.
       end date or count
 - [x] Series-aware deletion: deleting a repeating task asks whether this
       occurrence or the whole series goes to Trash, in one undoable step
+- [x] Daily routines: habits that expect several checks on every scheduled
+      day (“brush teeth” 3×, “shower” 2×). Checks are stored bucketed by
+      local date, a new day starts empty on its own, and progress, completion
+      and streaks (unscheduled days neither count nor break a streak) are
+      derived in `flowlist-core`. Weekday mask, start/end dates and
+      pause/resume included; every check is an undoable command
+- [x] Pomodoro timer in the library: focus / short-break / long-break cycle
+      with configurable lengths, cycles-before-long-break and auto-start
+      switches, an optional linked task, and pause/resume/skip/stop/reset.
+      Only transitions write to the library — the countdown itself is derived
+      from the stored end time, so the GUI, island, CLI and MCP always agree
 - [x] Checklist items with add/edit/reorder/delete and progress counts
 - [x] Checklist copied unchecked when a repeating task spawns
 - [x] JSON persistence with atomic writes, backups and schema migration
@@ -54,6 +65,10 @@ working domain and GUI. This page tracks what is implemented and verified.
 
 - [x] Inbox (tasks with no project and no schedule; a due or defer date
       files the task into Today or Forecast instead)
+- [x] Routines (today's routines with one clickable dot per expected check,
+      streaks, pause/resume and delete; other routines listed below)
+- [x] Pomodoro (the full timer panel: countdown, cycle dots, linked task,
+      start/pause/resume/skip/stop/reset and cycle setup steppers)
 - [x] Today (due or planned today plus overdue; deferred-to-today work joins
       the day, a Past plans group carries slipped plans, and one Hide past chip
       drops both carried-over groups. A clear day shows a calm “Nothing planned
@@ -139,6 +154,11 @@ working domain and GUI. This page tracks what is implemented and verified.
 - [x] `--changed` and `--attachments` on `list`
 - [x] `--archive` on `list` for archived projects
 - [x] `checklist list|add|set|move|remove`
+- [x] `routine add --times N --days daily|weekdays|weekends|mon,tue…`,
+      `routine list [--today]`, `routine check|uncheck|set|edit|delete`
+      (checks per day, weekday mask, start/end, pause/resume)
+- [x] `pomodoro status|start [--task]|pause|resume|skip|stop|unlink|reset
+      [--all]|tick|config --focus/--short/--long/--cycles/--auto-start-*`
 - [x] `tag add|remove|set`, `tags`
 - [x] `project add|list|status|review|edit|archive`
 - [x] `folder add|list|rename|remove|archive`
@@ -163,6 +183,11 @@ working domain and GUI. This page tracks what is implemented and verified.
 - [x] Priority, attachment, full-screen reminder and step-mode fields on task
       tools; `kind`, `icon` and full-screen reminders on project tools
 - [x] Checklist tools: list/add/update/delete/move
+- [x] Routine tools: list/create/update/check/set-checks/delete, with today's
+      progress and streak in every result
+- [x] Pomodoro tools: `pomodoro_status` and `pomodoro_control` (start with an
+      optional linked task, pause, resume, skip, stop, unlink, reset, tick
+      and configure)
 - [x] Project tools: list/create/update/status/archive
 - [x] Tag tools: list/create/update/delete
 - [x] Folder tools: list/create/rename/move/delete
@@ -186,6 +211,20 @@ working domain and GUI. This page tracks what is implemented and verified.
       that section is open); the header reserves room for them when they are
       visible. It shows the app name, a search field and an **Add task** button
       with a plus icon, which focuses capture from any view.
+- [x] Routines panel: today's check dots (click a dot to set the count up to
+      it, click the last filled dot to step back), an inline new-routine
+      form with a checks-per-day stepper, and pause/resume/delete per row
+- [x] Pomodoro panel: large countdown with progress bar and cycle dots,
+      phase controls, “focus on the selected task”, and setup steppers for
+      focus/short/long lengths, sessions per long break and auto-start
+      switches. The status bar shows the running phase and remaining time
+      and opens the panel on click
+- [x] Side island: a floating pill pinned to the left or right screen edge
+      (header panel button, off by default, remembered per device) showing
+      the countdown, routine totals and today's count. Clicking it expands
+      the card — pomodoro controls, today's routine dots, the next due task
+      — and moving the pointer away collapses it again; the side can be
+      flipped from the card itself
 - [x] Back and forward arrows sit beside the app name in the title bar and
       walk the views the window came through (`⌘[` / `⌘]`). Going from the
       Archive to a project and pressing back returns to the Archive; a new

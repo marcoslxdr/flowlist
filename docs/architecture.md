@@ -34,7 +34,9 @@ Entities:
 | `Folder` | nested container for projects |
 | `Tag` | nested context with availability status and optional location |
 | `Perspective` | saved filter tree, grouping and sort |
-| `Settings` | review/completed windows, location, radius |
+| `Settings` | review/completed windows, location, radius, pomodoro lengths |
+| `Routine` | daily habit: checks per scheduled day, weekday mask, start/end, active flag, checks bucketed by local date |
+| `PomodoroState` | shared timer state in the library (phase, status, end time, cycle, completions, linked task); lengths live in `Settings::pomodoro` |
 
 The database (`db.rs`) stores maps plus explicit ordering arrays
 (`Project::task_order`, `Task::child_order`, `Folder::child_order`, `Db::root`).

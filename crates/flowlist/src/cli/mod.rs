@@ -10,12 +10,12 @@ use clap::{Args, CommandFactory, Parser, Subcommand};
 use serde_json::json;
 
 use flowlist_core::command::{
-    Command as CoreCommand, ContainerPlacement, NewProject, ProjectPatch, SettingsPatch, TagPatch,
-    TaskPatch, TaskPlacement,
+    Command as CoreCommand, ContainerPlacement, NewProject, NewRoutine, ProjectPatch, RoutinePatch,
+    SettingsPatch, TagPatch, TaskPatch, TaskPlacement,
 };
 use flowlist_core::db::{ContainerPosition, Db, Position};
 use flowlist_core::ids::{
-    ChecklistId, ContainerId, FolderId, PerspectiveId, ProjectId, TagId, TaskId,
+    ChecklistId, ContainerId, FolderId, PerspectiveId, ProjectId, RoutineId, TagId, TaskId,
 };
 use flowlist_core::model::{
     BuiltinPerspective, Condition, DefaultNotification, DueWindow, FilterNode, GroupBy, IconSpec,
@@ -29,7 +29,7 @@ use flowlist_core::paths::DataPaths;
 use flowlist_core::persist;
 use flowlist_core::query::{self, Availability, Group};
 use flowlist_core::store::Store;
-use flowlist_core::time::{Stamp, local_date, now};
+use flowlist_core::time::{Stamp, local_date, now, parse_weekday, weekday_short};
 use flowlist_core::{export, search, stats, taskpaper};
 
 use crate::render;
@@ -128,6 +128,11 @@ per-command file (add the printed script to $PROFILE).")]
     /// Manage checklist items inside a task.
     #[command(alias = "check")]
     Checklist(ChecklistArgs),
+    /// Manage daily routines with several checks per day.
+    Routine(RoutineArgs),
+    /// Run the pomodoro timer (focus, short and long breaks).
+    #[command(alias = "pomo")]
+    Pomodoro(PomodoroArgs),
     /// Undo the last change.
     Undo(UndoArgs),
     /// Redo an undone change.
@@ -396,7 +401,10 @@ pub struct ListArgs {
     /// Columns for the table or tsv output: a comma list, or `default`,
     /// `minimal`, `all`. Read from FLOWLIST_TABLE_COLUMNS when omitted.
     /// `--columns help` prints the available names.
-    #[arg(long, long_help = "Columns for the table or tsv output, in paint order: id, task, project, tags, due, defer, planned, est, priority, flag. Presets: default, minimal, all. `task` is required. `--columns help` lists them; FLOWLIST_TABLE_COLUMNS supplies a default. Passing --columns implies --format table.")]
+    #[arg(
+        long,
+        long_help = "Columns for the table or tsv output, in paint order: id, task, project, tags, due, defer, planned, est, priority, flag. Presets: default, minimal, all. `task` is required. `--columns help` lists them; FLOWLIST_TABLE_COLUMNS supplies a default. Passing --columns implies --format table."
+    )]
     pub columns: Option<String>,
     /// low | medium | high.
     #[arg(long)]
@@ -681,6 +689,141 @@ pub struct TagSetArgs {
     pub lon: Option<f64>,
     #[arg(long)]
     pub clear_location: bool,
+}
+
+#[derive(Args, Debug, Clone)]
+pub struct RoutineArgs {
+    #[command(subcommand)]
+    pub command: RoutineCommand,
+}
+
+#[derive(Subcommand, Debug, Clone)]
+pub enum RoutineCommand {
+    /// Add a daily routine, e.g. `routine add "Brush teeth" --times 3`.
+    Add(RoutineAddArgs),
+    /// List routines with today's checks.
+    #[command(alias = "ls")]
+    List {
+        /// Only routines scheduled today.
+        #[arg(long)]
+        today: bool,
+    },
+    /// Record one more check today.
+    Check { id: String },
+    /// Remove the most recent check today.
+    Uncheck { id: String },
+    /// Set today's check count directly.
+    Set { id: String, count: u32 },
+    /// Edit a routine's title, checks per day, days, bounds or state.
+    Edit(RoutineEditArgs),
+    /// Delete a routine and its check history (undoable).
+    Delete { id: String },
+}
+
+#[derive(Args, Debug, Clone, Default)]
+pub struct RoutineAddArgs {
+    /// Routine title, e.g. "Brush teeth".
+    #[arg(value_name = "TITLE", required = true)]
+    pub title: Vec<String>,
+    /// Checks expected per scheduled day (1-12).
+    #[arg(long = "times", alias = "checks", short = 'n', default_value = "1")]
+    pub times: u32,
+    /// Days to run: daily, weekdays, weekends, or mon,tue,wed.
+    #[arg(long)]
+    pub days: Option<String>,
+    /// First scheduled date (YYYY-MM-DD).
+    #[arg(long)]
+    pub start: Option<String>,
+    /// Last scheduled date (YYYY-MM-DD).
+    #[arg(long)]
+    pub end: Option<String>,
+    #[arg(long)]
+    pub note: Option<String>,
+}
+
+#[derive(Args, Debug, Clone, Default)]
+pub struct RoutineEditArgs {
+    pub id: String,
+    /// New title words.
+    #[arg(value_name = "TITLE")]
+    pub title: Vec<String>,
+    /// Checks expected per scheduled day (1-12).
+    #[arg(long = "times", alias = "checks", short = 'n')]
+    pub times: Option<u32>,
+    /// Days to run: daily, weekdays, weekends, or mon,tue,wed.
+    #[arg(long)]
+    pub days: Option<String>,
+    /// First scheduled date (YYYY-MM-DD), or `none` to clear.
+    #[arg(long)]
+    pub start: Option<String>,
+    /// Last scheduled date (YYYY-MM-DD), or `none` to clear.
+    #[arg(long)]
+    pub end: Option<String>,
+    #[arg(long)]
+    pub note: Option<String>,
+    /// Pause the routine (excludes it from every day).
+    #[arg(long, conflicts_with = "resume")]
+    pub pause: bool,
+    /// Resume a paused routine.
+    #[arg(long)]
+    pub resume: bool,
+}
+
+#[derive(Args, Debug, Clone)]
+pub struct PomodoroArgs {
+    #[command(subcommand)]
+    pub command: PomodoroCommand,
+}
+
+#[derive(Subcommand, Debug, Clone)]
+pub enum PomodoroCommand {
+    /// Show the timer, phase, cycle and configuration.
+    Status,
+    /// Start or resume the timer, optionally linked to a task.
+    Start {
+        /// Task id or unique prefix to focus on.
+        #[arg(long)]
+        task: Option<String>,
+    },
+    Pause,
+    Resume,
+    /// Skip the current phase (a skipped focus does not count).
+    Skip,
+    /// Stop and re-arm the current phase, keeping the set.
+    Stop,
+    /// Clear the linked task, keeping the timer.
+    Unlink,
+    /// Reset the phase (--all also resets cycle, count and link).
+    Reset {
+        #[arg(long)]
+        all: bool,
+    },
+    /// Advance the timer if its phase has run out.
+    Tick,
+    /// Show or change cycle lengths.
+    Config(PomodoroConfigArgs),
+}
+
+#[derive(Args, Debug, Clone, Default)]
+pub struct PomodoroConfigArgs {
+    /// Focus length in minutes (1-180).
+    #[arg(long)]
+    pub focus: Option<u32>,
+    /// Short break in minutes (1-180).
+    #[arg(long)]
+    pub short: Option<u32>,
+    /// Long break in minutes (1-180).
+    #[arg(long)]
+    pub long: Option<u32>,
+    /// Focus sessions before a long break (1-12).
+    #[arg(long)]
+    pub cycles: Option<u32>,
+    /// Auto-start breaks after a completed focus.
+    #[arg(long)]
+    pub auto_start_breaks: Option<bool>,
+    /// Auto-start the next focus after a break.
+    #[arg(long)]
+    pub auto_start_focus: Option<bool>,
 }
 
 #[derive(Args, Debug, Clone)]
@@ -1124,8 +1267,7 @@ fn panic_message<'a>(info: &'a std::panic::PanicHookInfo<'a>) -> &'a str {
 
 fn is_broken_pipe_message(message: &str) -> bool {
     message.contains("failed printing to stdout")
-        && (message.contains("os error 232")
-            || message.to_ascii_lowercase().contains("pipe"))
+        && (message.contains("os error 232") || message.to_ascii_lowercase().contains("pipe"))
 }
 
 /// A writer that returns ERROR_BROKEN_PIPE directly reaches the anyhow path
@@ -1157,9 +1299,7 @@ fn enable_ansi() {
         for handle in [STD_OUTPUT_HANDLE, STD_ERROR_HANDLE] {
             let handle = GetStdHandle(handle);
             let mut mode = 0;
-            if !handle.is_null()
-                && handle as isize != -1
-                && GetConsoleMode(handle, &mut mode) != 0
+            if !handle.is_null() && handle as isize != -1 && GetConsoleMode(handle, &mut mode) != 0
             {
                 let _ = SetConsoleMode(handle, mode | ENABLE_VIRTUAL_TERMINAL_PROCESSING);
             }
@@ -1256,6 +1396,8 @@ fn try_run() -> Result<()> {
         CliCommand::Mv(args) => cmd_mv(&cli, args, &paint),
         CliCommand::Convert(args) => cmd_convert(&cli, args, &paint),
         CliCommand::Checklist(args) => cmd_checklist(&cli, args, &paint),
+        CliCommand::Routine(args) => cmd_routine(&cli, args, &paint),
+        CliCommand::Pomodoro(args) => cmd_pomodoro(&cli, args, &paint),
         CliCommand::Undo(args) => cmd_undo(&cli, args, false, &paint),
         CliCommand::Redo(args) => cmd_undo(&cli, args, true, &paint),
         CliCommand::Tag(args) => cmd_tag(&cli, args, &paint),
@@ -1431,8 +1573,8 @@ fn print_serve_status(paths: &DataPaths, paint: &Paint) -> Result<()> {
 }
 
 fn cmd_uninstall_cli(paint: &Paint) -> Result<()> {
-    let removed = crate::cli_install::remove()
-        .map_err(|error| runtime_error(anyhow!("{error}")))?;
+    let removed =
+        crate::cli_install::remove().map_err(|error| runtime_error(anyhow!("{error}")))?;
     if removed.is_empty() {
         inform!("{}", paint.dim("No flowlist command was installed."));
     } else {
@@ -1628,11 +1770,17 @@ fn cmd_add(cli: &Cli, args: AddArgs, paint: &Paint) -> Result<()> {
 
 /// One task's text from a pipe; a tree there is a `paste`, not an `add`.
 fn one_line(text: &str) -> Result<String> {
-    let lines: Vec<&str> = text.lines().filter(|line| !line.trim().is_empty()).collect();
+    let lines: Vec<&str> = text
+        .lines()
+        .filter(|line| !line.trim().is_empty())
+        .collect();
     if lines.len() > 1 {
         bail!("that is an outline; use `flowlist paste` for a tree of tasks");
     }
-    Ok(lines.first().map(|line| line.trim().to_string()).unwrap_or_default())
+    Ok(lines
+        .first()
+        .map(|line| line.trim().to_string())
+        .unwrap_or_default())
 }
 
 fn cmd_paste(cli: &Cli, args: PasteArgs, paint: &Paint) -> Result<()> {
@@ -1916,7 +2064,10 @@ fn cmd_list(cli: &Cli, args: ListArgs, paint: &Paint) -> Result<()> {
     if args.count {
         let count: usize = groups.iter().map(|group| group.rows.len()).sum();
         if cli.json {
-            println!("{}", serde_json::to_string_pretty(&json!({"count": count}))?);
+            println!(
+                "{}",
+                serde_json::to_string_pretty(&json!({"count": count}))?
+            );
         } else {
             println!("{count}");
         }
@@ -2230,10 +2381,7 @@ fn print_table(
                         .collect::<Vec<_>>()
                         .join(" "),
                     due: task.due.map(|due| due.label(at)).unwrap_or_default(),
-                    defer: task
-                        .defer
-                        .map(|stamp| stamp.label(at))
-                        .unwrap_or_default(),
+                    defer: task.defer.map(|stamp| stamp.label(at)).unwrap_or_default(),
                     planned: task
                         .planned
                         .map(|stamp| stamp.label(at))
@@ -2246,7 +2394,11 @@ fn print_table(
                         .priority
                         .map(|value| value.label().to_string())
                         .unwrap_or_default(),
-                    flag: if task.flagged { "!".to_string() } else { String::new() },
+                    flag: if task.flagged {
+                        "!".to_string()
+                    } else {
+                        String::new()
+                    },
                 })
             })
             .collect();
@@ -2307,9 +2459,8 @@ fn print_table(
             value.to_string()
         }
     };
-    let border = |left: &str, mid: &str, right: &str| {
-        grid_border(&column_widths, left, mid, right, &bar)
-    };
+    let border =
+        |left: &str, mid: &str, right: &str| grid_border(&column_widths, left, mid, right, &bar);
     let header: Vec<String> = widths
         .iter()
         .map(|(column, width)| {
@@ -2455,9 +2606,10 @@ fn print_tsv(db: &Db, groups: &[Group], columns: &[TableColumn]) {
                     TableColumn::Defer => {
                         task.defer.map(|stamp| stamp.label(at)).unwrap_or_default()
                     }
-                    TableColumn::Planned => {
-                        task.planned.map(|stamp| stamp.label(at)).unwrap_or_default()
-                    }
+                    TableColumn::Planned => task
+                        .planned
+                        .map(|stamp| stamp.label(at))
+                        .unwrap_or_default(),
                     TableColumn::Estimate => task
                         .estimate_min
                         .map(flowlist_core::time::format_duration)
@@ -2467,7 +2619,11 @@ fn print_tsv(db: &Db, groups: &[Group], columns: &[TableColumn]) {
                         .map(|value| value.label().to_string())
                         .unwrap_or_default(),
                     TableColumn::Flag => {
-                        if task.flagged { "!".to_string() } else { String::new() }
+                        if task.flagged {
+                            "!".to_string()
+                        } else {
+                            String::new()
+                        }
                     }
                 })
                 .collect();
@@ -2477,12 +2633,7 @@ fn print_tsv(db: &Db, groups: &[Group], columns: &[TableColumn]) {
 }
 
 /// Group headings with their counts; one blank line between groups.
-fn print_text_groups(
-    db: &Db,
-    groups: &[Group],
-    at: chrono::DateTime<Utc>,
-    paint: &Paint,
-) -> bool {
+fn print_text_groups(db: &Db, groups: &[Group], at: chrono::DateTime<Utc>, paint: &Paint) -> bool {
     let mut printed = false;
     for group in groups {
         if group.rows.is_empty() {
@@ -3171,9 +3322,9 @@ fn cmd_completions(args: CompletionsArgs, paint: &Paint) -> Result<()> {
         }
         (true, Some(shell)) => install_completions(shell, paint),
         (true, None) => install_completions(detected_shell()?, paint),
-        (false, None) => bail!(
-            "pass a shell, or --install to detect it (bash, elvish, fish, powershell, zsh)"
-        ),
+        (false, None) => {
+            bail!("pass a shell, or --install to detect it (bash, elvish, fish, powershell, zsh)")
+        }
     }
 }
 
@@ -3214,9 +3365,9 @@ fn detected_shell() -> Result<clap_complete::Shell> {
         "fish" => Ok(Shell::Fish),
         "pwsh" | "powershell" => Ok(Shell::PowerShell),
         "zsh" => Ok(Shell::Zsh),
-        _ => bail!(
-            "could not tell your shell from $SHELL; try `flowlist completions zsh --install`"
-        ),
+        _ => {
+            bail!("could not tell your shell from $SHELL; try `flowlist completions zsh --install`")
+        }
     }
 }
 
@@ -3235,13 +3386,19 @@ fn install_completions(shell: clap_complete::Shell, paint: &Paint) -> Result<()>
         }
     }
     let path = match shell {
-        Shell::Fish => config_home()?.join("fish").join("completions").join("flowlist.fish"),
+        Shell::Fish => config_home()?
+            .join("fish")
+            .join("completions")
+            .join("flowlist.fish"),
         Shell::Bash => data_home()?
             .join("bash-completion")
             .join("completions")
             .join("flowlist"),
         Shell::Zsh => home_dir()?.join(".zfunc").join("_flowlist"),
-        Shell::Elvish => config_home()?.join("elvish").join("lib").join("flowlist.elv"),
+        Shell::Elvish => config_home()?
+            .join("elvish")
+            .join("lib")
+            .join("flowlist.elv"),
         _ => unreachable!("handled above"),
     };
     if let Some(parent) = path.parent() {
@@ -3250,8 +3407,7 @@ fn install_completions(shell: clap_complete::Shell, paint: &Paint) -> Result<()>
     }
     let mut script = Vec::new();
     clap_complete::generate(shell, &mut Cli::command(), "flowlist", &mut script);
-    std::fs::write(&path, script)
-        .with_context(|| format!("could not write {}", path.display()))?;
+    std::fs::write(&path, script).with_context(|| format!("could not write {}", path.display()))?;
     inform!("{} {}", paint.green("Wrote"), path.display());
     match shell {
         Shell::Fish => inform!("{}", paint.dim("Open a new shell to use it.")),
@@ -3375,8 +3531,11 @@ fn agenda_groups(db: &Db, at: chrono::DateTime<Utc>, available: bool) -> Vec<Gro
         },
         SortBy::Due,
     );
-    let shown: std::collections::HashSet<&TaskId> =
-        overdue.iter().chain(due_today.iter()).map(|row| &row.id).collect();
+    let shown: std::collections::HashSet<&TaskId> = overdue
+        .iter()
+        .chain(due_today.iter())
+        .map(|row| &row.id)
+        .collect();
     let planned_today: Vec<_> = rows(
         Condition::Planned {
             window: DueWindow::Today,
@@ -3447,7 +3606,13 @@ fn cmd_agenda(cli: &Cli, args: AgendaArgs, paint: &Paint) -> Result<()> {
         return Ok(());
     }
     if format == ListFormat::Table {
-        print_table(db, &groups, at, paint, &columns_from(args.columns.as_deref())?);
+        print_table(
+            db,
+            &groups,
+            at,
+            paint,
+            &columns_from(args.columns.as_deref())?,
+        );
         return Ok(());
     }
     if format == ListFormat::Tsv {
@@ -4158,11 +4323,7 @@ fn cmd_folder(cli: &Cli, args: FolderArgs, paint: &Paint) -> Result<()> {
                 .db()
                 .projects
                 .values()
-                .filter(|project| {
-                    store
-                        .db()
-                        .project_is_in_folder(&project.id, &folder, true)
-                })
+                .filter(|project| store.db().project_is_in_folder(&project.id, &folder, true))
                 .map(|project| project.id.clone())
                 .collect();
             let archived = !undo;
@@ -4467,9 +4628,7 @@ fn parse_month(spec: &str) -> Result<(i32, u32)> {
     let (year, month) = spec
         .split_once('-')
         .ok_or_else(|| anyhow!("month must be YYYY-MM"))?;
-    let year: i32 = year
-        .parse()
-        .map_err(|_| anyhow!("month must be YYYY-MM"))?;
+    let year: i32 = year.parse().map_err(|_| anyhow!("month must be YYYY-MM"))?;
     let month: u32 = month
         .parse()
         .map_err(|_| anyhow!("month must be YYYY-MM"))?;
@@ -4500,8 +4659,8 @@ fn cmd_calendar(cli: &Cli, args: CalendarArgs, paint: &Paint) -> Result<()> {
         args.months.unwrap_or(4),
         args.months.is_none(),
     );
-    let start = NaiveDate::from_ymd_opt(year, month, 1)
-        .ok_or_else(|| anyhow!("month must be YYYY-MM"))?;
+    let start =
+        NaiveDate::from_ymd_opt(year, month, 1).ok_or_else(|| anyhow!("month must be YYYY-MM"))?;
     let project = match &args.project {
         Some(path) => Some(
             db.find_project_by_path(path)
@@ -4563,6 +4722,497 @@ enum StatsFormat {
     Text,
     Table,
     Json,
+}
+
+// ------------------------------------------------------- routines & pomodoro
+
+fn parse_routine_days(value: &str) -> Result<u8> {
+    let lower = value.trim().to_lowercase();
+    let mask_for = |days: &[chrono::Weekday]| {
+        days.iter()
+            .fold(0u8, |mask, day| mask | (1u8 << day.num_days_from_monday()))
+    };
+    use chrono::Weekday;
+    match lower.as_str() {
+        "daily" | "everyday" | "every day" | "all" => Ok(flowlist_core::model::routine::EVERY_DAY),
+        "weekdays" => Ok(mask_for(&[
+            Weekday::Mon,
+            Weekday::Tue,
+            Weekday::Wed,
+            Weekday::Thu,
+            Weekday::Fri,
+        ])),
+        "weekends" | "weekend" => Ok(mask_for(&[Weekday::Sat, Weekday::Sun])),
+        _ => {
+            let mut mask = 0u8;
+            for part in lower.split(',') {
+                let part = part.trim();
+                if part.is_empty() {
+                    continue;
+                }
+                let day = parse_weekday(part).ok_or_else(|| {
+                    anyhow!(
+                        "unknown weekday “{part}” (try mon,tue,wed, daily, weekdays or weekends)"
+                    )
+                })?;
+                mask |= 1u8 << day.num_days_from_monday();
+            }
+            if mask == 0 {
+                bail!("no weekdays given (try daily, weekdays, weekends or mon,tue,wed)");
+            }
+            Ok(mask)
+        }
+    }
+}
+
+fn routine_days_label(mask: u8) -> String {
+    use chrono::Weekday;
+    if mask == flowlist_core::model::routine::EVERY_DAY {
+        return "daily".to_string();
+    }
+    let days = [
+        Weekday::Mon,
+        Weekday::Tue,
+        Weekday::Wed,
+        Weekday::Thu,
+        Weekday::Fri,
+        Weekday::Sat,
+        Weekday::Sun,
+    ];
+    days.into_iter()
+        .enumerate()
+        .filter(|(index, _)| mask & (1u8 << index) != 0)
+        .map(|(_, day)| weekday_short(day))
+        .collect::<Vec<_>>()
+        .join(" ")
+}
+
+fn parse_routine_date(value: &str, label: &str) -> Result<NaiveDate> {
+    NaiveDate::parse_from_str(value.trim(), "%Y-%m-%d")
+        .with_context(|| format!("{label} must be a YYYY-MM-DD date"))
+}
+
+fn resolve_routine_id(store: &Store, spec: &str) -> Result<RoutineId> {
+    Ok(store.db().resolve_routine(spec)?)
+}
+
+fn print_routine(store: &Store, id: &RoutineId, cli: &Cli, paint: &Paint) -> Result<()> {
+    let at = now();
+    let routine = store.db().routine(id)?;
+    if cli.json {
+        println!(
+            "{}",
+            serde_json::to_string_pretty(&render::routine_value(store.db(), routine, at))?
+        );
+        return Ok(());
+    }
+    let today = local_date(at);
+    let status = routine.status_on(today);
+    if status.scheduled {
+        let dots: String = (0..status.target)
+            .map(|index| if index < status.done { "●" } else { "○" })
+            .collect();
+        println!(
+            "{} {} {}/{} · streak {} · {}",
+            paint.bold(&dots),
+            routine.title,
+            status.done,
+            status.target,
+            status.streak,
+            routine.id.short()
+        );
+    } else {
+        println!(
+            "{} {} · not scheduled today · {}",
+            paint.dim("(—)"),
+            routine.title,
+            routine.id.short()
+        );
+    }
+    Ok(())
+}
+
+fn cmd_routine(cli: &Cli, args: RoutineArgs, paint: &Paint) -> Result<()> {
+    let mut store = open_store(cli)?;
+    let today = local_date(now());
+    match args.command {
+        RoutineCommand::Add(add) => {
+            let title = add.title.join(" ");
+            if title.trim().is_empty() {
+                bail!("routine title cannot be empty");
+            }
+            let mut routine = NewRoutine::new(title);
+            routine.checks_per_day = add.times;
+            if let Some(days) = &add.days {
+                routine.weekdays = parse_routine_days(days)?;
+            }
+            if let Some(start) = &add.start {
+                routine.start_date = Some(parse_routine_date(start, "start date")?);
+            }
+            if let Some(end) = &add.end {
+                routine.end_date = Some(parse_routine_date(end, "end date")?);
+            }
+            if let Some(note) = add.note {
+                routine.notes = note;
+            }
+            let outcome = store.execute(CoreCommand::CreateRoutine(routine))?;
+            let id = outcome
+                .created
+                .first()
+                .cloned()
+                .ok_or_else(|| anyhow!("routine was not created"))?;
+            let id = resolve_routine_id(&store, &id)?;
+            if !cli.json {
+                if let Some(message) = &outcome.message {
+                    inform!("{}", paint.green(message));
+                }
+            }
+            print_routine(&store, &id, cli, paint)
+        }
+        RoutineCommand::List { today: only_today } => {
+            store.refresh()?;
+            let routines: Vec<_> = store
+                .db()
+                .routines
+                .values()
+                .filter(|routine| !only_today || routine.is_scheduled_on(today))
+                .collect();
+            if cli.json {
+                let at = now();
+                println!(
+                    "{}",
+                    serde_json::to_string_pretty(&json!({
+                        "date": today.format("%Y-%m-%d").to_string(),
+                        "routines": routines
+                            .iter()
+                            .map(|routine| render::routine_value(store.db(), routine, at))
+                            .collect::<Vec<_>>(),
+                    }))?
+                );
+                return Ok(());
+            }
+            let scheduled: Vec<_> = routines
+                .iter()
+                .filter(|routine| routine.is_scheduled_on(today))
+                .collect();
+            let done: u32 = scheduled.iter().map(|r| r.checks_on(today)).sum();
+            let target: u32 = scheduled.iter().map(|r| r.status_on(today).target).sum();
+            let complete = scheduled.iter().filter(|r| r.is_complete_on(today)).count();
+            println!(
+                "{}",
+                paint.bold(&format!(
+                    "Routines today — {done}/{target} checks · {complete}/{} complete",
+                    scheduled.len()
+                ))
+            );
+            if routines.is_empty() {
+                println!(
+                    "{}",
+                    paint.dim(
+                        "No routines yet. Add one with: routine add \"Brush teeth\" --times 3"
+                    )
+                );
+                return Ok(());
+            }
+            for routine in routines {
+                let status = routine.status_on(today);
+                let days = routine_days_label(routine.weekdays);
+                let state = if !routine.active {
+                    paint.dim("paused")
+                } else if status.scheduled {
+                    paint.green(&format!(
+                        "{}/{} · streak {}",
+                        status.done, status.target, status.streak
+                    ))
+                } else {
+                    paint.dim("not today")
+                };
+                let dots = if status.scheduled {
+                    let text: String = (0..status.target)
+                        .map(|index| if index < status.done { "●" } else { "○" })
+                        .collect();
+                    format!("{text} ")
+                } else {
+                    String::new()
+                };
+                println!(
+                    "  {dots}{} {} · {} · {}",
+                    routine.title,
+                    state,
+                    days,
+                    routine.id.short()
+                );
+            }
+            Ok(())
+        }
+        RoutineCommand::Check { id } => {
+            let id = resolve_routine_id(&store, &id)?;
+            let outcome = store.execute(CoreCommand::CheckRoutine {
+                id: id.clone(),
+                date: today,
+            })?;
+            if !cli.json {
+                if let Some(message) = &outcome.message {
+                    inform!("{}", paint.green(message));
+                }
+            }
+            print_routine(&store, &id, cli, paint)
+        }
+        RoutineCommand::Uncheck { id } => {
+            let id = resolve_routine_id(&store, &id)?;
+            let outcome = store.execute(CoreCommand::UncheckRoutine {
+                id: id.clone(),
+                date: today,
+            })?;
+            if !cli.json {
+                if let Some(message) = &outcome.message {
+                    inform!("{}", paint.green(message));
+                }
+            }
+            print_routine(&store, &id, cli, paint)
+        }
+        RoutineCommand::Set { id, count } => {
+            let id = resolve_routine_id(&store, &id)?;
+            let outcome = store.execute(CoreCommand::SetRoutineChecks {
+                id: id.clone(),
+                date: today,
+                count,
+            })?;
+            if !cli.json {
+                if let Some(message) = &outcome.message {
+                    inform!("{}", paint.green(message));
+                }
+            }
+            print_routine(&store, &id, cli, paint)
+        }
+        RoutineCommand::Edit(edit) => {
+            let id = resolve_routine_id(&store, &edit.id)?;
+            let mut patch = RoutinePatch::default();
+            if !edit.title.is_empty() {
+                patch.title = Some(edit.title.join(" "));
+            }
+            patch.checks_per_day = edit.times;
+            if let Some(days) = &edit.days {
+                patch.weekdays = Some(parse_routine_days(days)?);
+            }
+            if let Some(start) = &edit.start {
+                patch.start_date = Some(if start.eq_ignore_ascii_case("none") {
+                    None
+                } else {
+                    Some(parse_routine_date(start, "start date")?)
+                });
+            }
+            if let Some(end) = &edit.end {
+                patch.end_date = Some(if end.eq_ignore_ascii_case("none") {
+                    None
+                } else {
+                    Some(parse_routine_date(end, "end date")?)
+                });
+            }
+            patch.notes = edit.note;
+            if edit.pause {
+                patch.active = Some(false);
+            } else if edit.resume {
+                patch.active = Some(true);
+            }
+            let outcome = store.execute(CoreCommand::UpdateRoutine {
+                id: id.clone(),
+                patch,
+            })?;
+            if !cli.json {
+                if let Some(message) = &outcome.message {
+                    inform!("{}", paint.green(message));
+                }
+            }
+            print_routine(&store, &id, cli, paint)
+        }
+        RoutineCommand::Delete { id } => {
+            let id = resolve_routine_id(&store, &id)?;
+            let outcome = store.execute(CoreCommand::DeleteRoutine { id: id.clone() })?;
+            if cli.json {
+                println!(
+                    "{}",
+                    serde_json::to_string_pretty(&json!({
+                        "deleted": id.to_string(),
+                        "short_id": id.short(),
+                        "message": outcome.message,
+                    }))?
+                );
+            } else if let Some(message) = &outcome.message {
+                inform!("{}", paint.green(message));
+            }
+            Ok(())
+        }
+    }
+}
+
+/// Advance the pomodoro exactly once when its running phase has run out.
+/// Every front end ticks; this is the CLI's turn, so `status` after an hour
+/// away shows the break that is actually armed, not a stale zero.
+fn sync_pomodoro(store: &mut Store, cli: &Cli, paint: &Paint) {
+    let at = now();
+    let due = {
+        let db = store.db();
+        db.pomodoro.status == flowlist_core::model::PomodoroStatus::Running
+            && db.pomodoro.remaining_at(at, &db.settings.pomodoro) == 0
+    };
+    if due
+        && let Ok(outcome) = store.execute(CoreCommand::PomodoroTick)
+        && !cli.json
+        && let Some(message) = &outcome.message
+    {
+        inform!("{}", paint.green(message));
+    }
+}
+
+fn print_pomodoro(store: &Store, cli: &Cli, paint: &Paint) -> Result<()> {
+    let at = now();
+    let db = store.db();
+    if cli.json {
+        println!(
+            "{}",
+            serde_json::to_string_pretty(&render::pomodoro_value(db, at))?
+        );
+        return Ok(());
+    }
+    let state = &db.pomodoro;
+    let config = &db.settings.pomodoro;
+    println!(
+        "{}",
+        paint.bold(&format!(
+            "Pomodoro — {} {} ({})",
+            state.phase.label(),
+            state.format_remaining(at, config),
+            state.status.slug()
+        ))
+    );
+    println!(
+        "  Cycle {} · completed {} focus session{}",
+        state.cycle,
+        state.completed_focus_sessions,
+        if state.completed_focus_sessions == 1 {
+            ""
+        } else {
+            "s"
+        }
+    );
+    match &state.task_id {
+        Some(id) => {
+            let title = db
+                .tasks
+                .get(id)
+                .map(|task| task.title.as_str())
+                .unwrap_or("(missing task)");
+            println!("  Task {title} ({})", id.short());
+        }
+        None => println!("  {}", paint.dim("No linked task")),
+    }
+    println!(
+        "  {}",
+        paint.dim(&format!(
+            "Focus {}m · short break {}m · long break {}m · long break every {} · auto-start breaks {} · auto-start focus {}",
+            config.focus_min,
+            config.short_break_min,
+            config.long_break_min,
+            config.cycles_before_long_break,
+            if config.auto_start_breaks {
+                "on"
+            } else {
+                "off"
+            },
+            if config.auto_start_focus {
+                "on"
+            } else {
+                "off"
+            },
+        ))
+    );
+    Ok(())
+}
+
+fn cmd_pomodoro(cli: &Cli, args: PomodoroArgs, paint: &Paint) -> Result<()> {
+    let mut store = open_store(cli)?;
+    match args.command {
+        PomodoroCommand::Tick => {
+            let outcome = store.execute(CoreCommand::PomodoroTick)?;
+            if !cli.json
+                && let Some(message) = &outcome.message
+            {
+                inform!("{}", paint.green(message));
+            }
+            return print_pomodoro(&store, cli, paint);
+        }
+        PomodoroCommand::Status => {
+            sync_pomodoro(&mut store, cli, paint);
+            print_pomodoro(&store, cli, paint)
+        }
+        PomodoroCommand::Config(config_args) => {
+            sync_pomodoro(&mut store, cli, paint);
+            let all_none = config_args.focus.is_none()
+                && config_args.short.is_none()
+                && config_args.long.is_none()
+                && config_args.cycles.is_none()
+                && config_args.auto_start_breaks.is_none()
+                && config_args.auto_start_focus.is_none();
+            if all_none {
+                return print_pomodoro(&store, cli, paint);
+            }
+            let mut config = store.db().settings.pomodoro.clone();
+            if let Some(focus) = config_args.focus {
+                config.focus_min = focus;
+            }
+            if let Some(short) = config_args.short {
+                config.short_break_min = short;
+            }
+            if let Some(long) = config_args.long {
+                config.long_break_min = long;
+            }
+            if let Some(cycles) = config_args.cycles {
+                config.cycles_before_long_break = cycles;
+            }
+            if let Some(auto) = config_args.auto_start_breaks {
+                config.auto_start_breaks = auto;
+            }
+            if let Some(auto) = config_args.auto_start_focus {
+                config.auto_start_focus = auto;
+            }
+            let outcome = store.execute(CoreCommand::PomodoroSetConfig { config })?;
+            if !cli.json
+                && let Some(message) = &outcome.message
+            {
+                inform!("{}", paint.green(message));
+            }
+            print_pomodoro(&store, cli, paint)
+        }
+        command => {
+            sync_pomodoro(&mut store, cli, paint);
+            let core_command = match command {
+                PomodoroCommand::Start { task } => {
+                    let task_id = match &task {
+                        Some(spec) => Some(store.db().resolve_task(spec)?),
+                        None => None,
+                    };
+                    CoreCommand::PomodoroStart { task: task_id }
+                }
+                PomodoroCommand::Pause => CoreCommand::PomodoroPause,
+                PomodoroCommand::Resume => CoreCommand::PomodoroResume,
+                PomodoroCommand::Skip => CoreCommand::PomodoroSkip,
+                PomodoroCommand::Stop => CoreCommand::PomodoroStop,
+                PomodoroCommand::Unlink => CoreCommand::PomodoroUnlinkTask,
+                PomodoroCommand::Reset { all } => CoreCommand::PomodoroReset { all },
+                PomodoroCommand::Status | PomodoroCommand::Tick | PomodoroCommand::Config(_) => {
+                    unreachable!("handled above")
+                }
+            };
+            let outcome = store.execute(core_command)?;
+            if !cli.json
+                && let Some(message) = &outcome.message
+            {
+                inform!("{}", paint.green(message));
+            }
+            print_pomodoro(&store, cli, paint)
+        }
+    }
 }
 
 fn cmd_stats(cli: &Cli, args: StatsArgs, paint: &Paint) -> Result<()> {
@@ -4704,7 +5354,11 @@ fn print_stats_table(
         ("Completed today".to_string(), counts.completed_today, false),
         ("Active projects".to_string(), counts.active_projects, false),
         ("On hold".to_string(), counts.on_hold_projects, false),
-        ("Due for review".to_string(), counts.projects_due_review, false),
+        (
+            "Due for review".to_string(),
+            counts.projects_due_review,
+            false,
+        ),
         ("Tags".to_string(), counts.tags, false),
         ("Folders".to_string(), counts.folders, false),
     ];
@@ -4784,7 +5438,11 @@ fn print_stats_table(
             } else {
                 (count * bar_width + max / 2) / max
             };
-            let shown = if *chart && *count > 0 { shown.max(1) } else { 0 };
+            let shown = if *chart && *count > 0 {
+                shown.max(1)
+            } else {
+                0
+            };
             let glyph = if unicode { "█" } else { "#" };
             let cell = format!("{:<bar_width$}", glyph.repeat(shown));
             cells.push(paint.cyan(&cell));
@@ -4834,8 +5492,12 @@ fn settings_patch_from_pairs(db: &Db, values: &[String]) -> Result<SettingsPatch
         let key = key.trim().to_lowercase();
         let value = raw.trim();
         match key.as_str() {
-            "default_review_days" => patch.default_review_days = Some(parse_setting_u32(value, &key)?),
-            "show_completed_days" => patch.show_completed_days = Some(parse_setting_u32(value, &key)?),
+            "default_review_days" => {
+                patch.default_review_days = Some(parse_setting_u32(value, &key)?)
+            }
+            "show_completed_days" => {
+                patch.show_completed_days = Some(parse_setting_u32(value, &key)?)
+            }
             "changed_days" => patch.changed_days = Some(parse_setting_u32(value, &key)?),
             "due_soon_days" => patch.due_soon_days = Some(parse_setting_u32(value, &key)?),
             "trash_retention_days" => {
@@ -4843,14 +5505,16 @@ fn settings_patch_from_pairs(db: &Db, values: &[String]) -> Result<SettingsPatch
             }
             "column_header_align" | "header_align" => {
                 patch.column_header_align = Some(
-                    flowlist_core::model::ColumnAlign::from_slug(value)
-                        .ok_or_else(|| anyhow!("column_header_align must be left, center or right"))?,
+                    flowlist_core::model::ColumnAlign::from_slug(value).ok_or_else(|| {
+                        anyhow!("column_header_align must be left, center or right")
+                    })?,
                 )
             }
             "column_value_align" | "value_align" => {
                 patch.column_value_align = Some(
-                    flowlist_core::model::ColumnAlign::from_slug(value)
-                        .ok_or_else(|| anyhow!("column_value_align must be left, center or right"))?,
+                    flowlist_core::model::ColumnAlign::from_slug(value).ok_or_else(|| {
+                        anyhow!("column_value_align must be left, center or right")
+                    })?,
                 )
             }
             "week_starts_on" => {
@@ -5121,11 +5785,14 @@ fn cmd_doctor(cli: &Cli, args: DoctorArgs, paint: &Paint) -> Result<()> {
     );
     inform!(
         "  Tasks           {} total, {} open, {} completed",
-        counts.total_tasks, counts.open_tasks, counts.completed_tasks
+        counts.total_tasks,
+        counts.open_tasks,
+        counts.completed_tasks
     );
     inform!(
         "  Projects        {} active, {} on hold",
-        counts.active_projects, counts.on_hold_projects
+        counts.active_projects,
+        counts.on_hold_projects
     );
     inform!(
         "  History         {} state(s), undo {}",

@@ -11,6 +11,8 @@ use crate::model::{IconSpec, Priority};
 pub enum BuiltinPerspective {
     Inbox,
     Today,
+    Routines,
+    Pomodoro,
     Projects,
     Forecast,
     Flagged,
@@ -29,9 +31,11 @@ impl BuiltinPerspective {
     /// The rows offered in the sidebar and Settings matrix. `Fullscreen` is
     /// deliberately absent: it is a transient list opened by a reminder's
     /// View all action, not a permanent perspective.
-    pub const ALL: [BuiltinPerspective; 13] = [
+    pub const ALL: [BuiltinPerspective; 15] = [
         BuiltinPerspective::Inbox,
         BuiltinPerspective::Today,
+        BuiltinPerspective::Routines,
+        BuiltinPerspective::Pomodoro,
         BuiltinPerspective::Projects,
         BuiltinPerspective::Forecast,
         BuiltinPerspective::Flagged,
@@ -49,6 +53,8 @@ impl BuiltinPerspective {
         match self {
             BuiltinPerspective::Inbox => "inbox",
             BuiltinPerspective::Today => "today",
+            BuiltinPerspective::Routines => "routines",
+            BuiltinPerspective::Pomodoro => "pomodoro",
             BuiltinPerspective::Projects => "projects",
             BuiltinPerspective::Forecast => "forecast",
             BuiltinPerspective::Flagged => "flagged",
@@ -68,6 +74,8 @@ impl BuiltinPerspective {
         match self {
             BuiltinPerspective::Inbox => "Inbox",
             BuiltinPerspective::Today => "Today",
+            BuiltinPerspective::Routines => "Routines",
+            BuiltinPerspective::Pomodoro => "Pomodoro",
             BuiltinPerspective::Projects => "Projects",
             BuiltinPerspective::Forecast => "Forecast",
             BuiltinPerspective::Flagged => "Flagged",

@@ -119,7 +119,7 @@ focus_app() {
 # 1. Sidebar "New project" button. The button row wraps above the status bar;
 #    try a few offsets so a small theme or spacing change still finds it.
 opened=""
-for offset in 77 90 70 84 97 63 104; do
+for offset in 47 77 90 70 84 97 63 104 40 54; do
 	focus_app
 	"$helpers/flowctl" mouse "$((${wx%.*} + 35))" "$((${wy%.*} + ${wh%.*} - offset))"
 	sleep 0.5
@@ -152,7 +152,8 @@ fi
 #    Row actions live in the context menu, so the menu opens at the pointer
 #    and the second item is the editor.
 read_window
-saved=$(python3 - "$state" <<'PY'
+saved_box() {
+	python3 - "$state" <<'PY'
 import json, sys
 try:
     rows = json.load(open(sys.argv[1])).get("sidebar_rows", {})
@@ -163,12 +164,27 @@ for key, box in rows.items():
         print(*[int(v) for v in box])
         break
 PY
-)
+}
+saved=$(saved_box)
 if [ -z "$saved" ]; then
 	echo "FAIL: the saved perspective row never painted" >&2
 	exit 1
 fi
 set -- $saved; row_x=$1; row_y=$2; row_w=$3; row_h=$4
+# On a short window the saved row can sit below the sidebar fold, painted
+# underneath the footer's creation buttons. Scroll the rail down until the
+# live box clears the footer (status bar 26px + footer ~72px + slack), so
+# the right-click below lands on the row and not on a footer button.
+for _ in 1 2 3 4 5 6 7 8 9 10; do
+	if [ $((row_y + row_h)) -lt $((${wh%.*} - 110)) ]; then
+		break
+	fi
+	"$helpers/flowctl" scroll "$((${wx%.*} + 100))" "$((${wy%.*} + 200))" 5
+	sleep 0.4
+	saved=$(saved_box)
+	[ -n "$saved" ] || break
+	set -- $saved; row_x=$1; row_y=$2; row_w=$3; row_h=$4
+done
 row_mid_y=$((${wy%.*} + row_y + row_h / 2))
 right=$((${wx%.*} + row_x + row_w))
 menu_x=$((right - 40))

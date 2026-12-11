@@ -483,6 +483,27 @@ impl FlowlistApp {
             column = column.child(self.render_project_banner(&id, cx));
         }
 
+        // Routines and Pomodoro are panels, not task lists; like Nearby they
+        // bring their own scrolling and skip the shared list chrome.
+        if matches!(self.view, View::Builtin(BuiltinPerspective::Routines)) {
+            return column.child(
+                div()
+                    .flex_1()
+                    .min_h_0()
+                    .w_full()
+                    .child(self.render_routines(cx)),
+            );
+        }
+        if matches!(self.view, View::Builtin(BuiltinPerspective::Pomodoro)) {
+            return column.child(
+                div()
+                    .flex_1()
+                    .min_h_0()
+                    .w_full()
+                    .child(self.render_pomodoro(cx)),
+            );
+        }
+
         // Nearby is a split view with its own scrolling list; wrapping it in
         // the shared scroll area would let the map scroll away.
         if matches!(self.view, View::Builtin(BuiltinPerspective::Nearby)) {

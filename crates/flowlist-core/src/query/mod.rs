@@ -286,6 +286,10 @@ pub fn view(db: &Db, which: BuiltinPerspective, at: DateTime<Utc>) -> Vec<Group>
             }]
         }
         BuiltinPerspective::Today => today(db, true, at),
+        // Routines and Pomodoro are not task lists: the GUI renders its own
+        // panels for them, and the query layer answers with no rows (the
+        // same contract Review uses for its project calendar).
+        BuiltinPerspective::Routines | BuiltinPerspective::Pomodoro => Vec::new(),
         BuiltinPerspective::Projects => {
             let mut groups = Vec::new();
             for (index, row) in db.flatten_containers().into_iter().enumerate() {

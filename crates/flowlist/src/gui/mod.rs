@@ -11,9 +11,11 @@ mod content;
 mod drag;
 mod emoji;
 mod favicon;
+mod focus;
 mod hotkey;
 mod icons;
 mod inspector;
+mod island;
 mod media;
 mod modals;
 mod nearby_map;
@@ -233,6 +235,7 @@ pub enum FocusArea {
     TagInput,
     Checklist,
     ChecklistList,
+    RoutineTitle,
     Modal,
 }
 
@@ -1251,6 +1254,14 @@ pub struct FlowlistApp {
     field: text::TextBuffer,
     tag_buffer: text::TextBuffer,
     checklist_buffer: text::TextBuffer,
+    /// Inline "new routine" title on the Routines perspective.
+    routine_title: text::TextBuffer,
+    /// Checks-per-day chosen for that inline routine form.
+    routine_draft_checks: u32,
+    /// Whether the floating side island window is open on this device.
+    island_open: bool,
+    /// Which screen edge the island hugs.
+    island_side: island::IslandSide,
     checklist_editing: Option<ChecklistId>,
     editing: Option<EditField>,
     /// The Notes field opened as a centered editor over the window.
@@ -1362,6 +1373,8 @@ pub struct FlowlistApp {
     /// calendar is opened from somewhere else.
     inline_date_anchor: Rc<Cell<Option<Bounds<gpui::Pixels>>>>,
     scroll: ScrollHandle,
+    /// Scroll position for the Routines/Pomodoro panels in `focus.rs`.
+    focus_scroll: ScrollHandle,
     /// Where the pointer grabbed the task list's scrollbar thumb.
     content_scroll_grab: Rc<Cell<Option<f32>>>,
     /// When the task list last scrolled; the overlay retires on its own.
@@ -1579,6 +1592,7 @@ impl FlowlistApp {
                         calendar::refresh_permission();
                     }
                     this.tick_calendar(cx);
+                    this.tick_pomodoro(cx);
                     this.sync_notifications(cx);
                     notifications::tick();
                     this.check_fullscreen_reminders(cx);
@@ -1804,6 +1818,14 @@ impl FlowlistApp {
             field: text::TextBuffer::empty(),
             tag_buffer: text::TextBuffer::empty(),
             checklist_buffer: text::TextBuffer::empty(),
+            routine_title: text::TextBuffer::empty(),
+            routine_draft_checks: 1,
+            island_open: session.island_open.unwrap_or(false),
+            island_side: session
+                .island_side
+                .as_deref()
+                .and_then(island::IslandSide::from_slug)
+                .unwrap_or_default(),
             checklist_editing: None,
             editing: None,
             notes_expanded: false,
@@ -1886,6 +1908,7 @@ impl FlowlistApp {
             column_boxes: Rc::new(RefCell::new(BTreeMap::new())),
             inline_date_anchor: Rc::new(Cell::new(None)),
             scroll: ScrollHandle::new(),
+            focus_scroll: ScrollHandle::new(),
             content_scroll_grab: Rc::new(Cell::new(None)),
             content_scroll_shown_at: None,
             content_scroll_timer: false,
@@ -2351,6 +2374,8 @@ impl FlowlistApp {
             vim_mode: Some(self.vim_mode),
             notes_read_mode: Some(self.notes_read_preference),
             close_capture_after_paste: Some(self.close_capture_after_paste),
+            island_open: Some(self.island_open),
+            island_side: Some(self.island_side.slug().to_string()),
             notifications: Some(self.due_notifications),
             keep_running_for_reminders: Some(self.keep_running_for_reminders),
             calendar_events: Some(self.calendar_events_enabled),
@@ -2876,7 +2901,12 @@ impl FlowlistApp {
             // Review and Archive have their own surfaces; Nearby its own
             // ranked list. The rest still need ids here so j/k, x and undo
             // work on them.
-            View::Builtin(BuiltinPerspective::Review | BuiltinPerspective::Archive) => Vec::new(),
+            View::Builtin(
+                BuiltinPerspective::Review
+                    | BuiltinPerspective::Archive
+                    | BuiltinPerspective::Routines
+                    | BuiltinPerspective::Pomodoro,
+            ) => Vec::new(),
             View::Builtin(BuiltinPerspective::Forecast)
                 if self.forecast_calendar_open && self.forecast_past =>
             {
@@ -9157,6 +9187,7 @@ impl FlowlistApp {
                 | FocusArea::Field
                 | FocusArea::TagInput
                 | FocusArea::Checklist
+                | FocusArea::RoutineTitle
         ) {
             if self.focus == FocusArea::Field
                 && self.editing == Some(EditField::Notes)
@@ -10774,6 +10805,7 @@ impl FlowlistApp {
             FocusArea::Field => Some(&mut self.field),
             FocusArea::TagInput => Some(&mut self.tag_buffer),
             FocusArea::Checklist => Some(&mut self.checklist_buffer),
+            FocusArea::RoutineTitle => Some(&mut self.routine_title),
             FocusArea::Modal => {
                 let index = self.modal_focus;
                 self.modal.as_mut().and_then(|modal| modal.field_mut(index))
@@ -10793,6 +10825,7 @@ impl FlowlistApp {
             FocusArea::Field => self.tab_focus(false, false, cx),
             FocusArea::TagInput => self.add_tag_from_buffer(cx),
             FocusArea::Checklist => self.commit_checklist(cx),
+            FocusArea::RoutineTitle => self.commit_routine_title(cx),
             FocusArea::Modal => self.commit_modal(cx),
             FocusArea::Content | FocusArea::Sidebar | FocusArea::ChecklistList => {}
         }
@@ -10815,6 +10848,9 @@ impl FlowlistApp {
             FocusArea::Checklist => {
                 self.checklist_editing = None;
                 self.checklist_buffer.clear();
+            }
+            FocusArea::RoutineTitle => {
+                self.routine_title.clear();
             }
             FocusArea::Modal => {
                 self.close_modal(cx);
@@ -10881,7 +10917,7 @@ impl FlowlistApp {
                 }
                 self.begin_edit(next, cx);
             }
-            FocusArea::TagInput => {
+            FocusArea::TagInput | FocusArea::RoutineTitle => {
                 self.focus = FocusArea::Content;
                 cx.notify();
             }
@@ -11505,6 +11541,18 @@ impl FlowlistApp {
                 })
                 .count(),
             BuiltinPerspective::Trash => db.trash_count(),
+            BuiltinPerspective::Routines => {
+                let today = local_date(at);
+                db.routines
+                    .values()
+                    .filter(|routine| {
+                        routine.is_scheduled_on(today) && !routine.is_complete_on(today)
+                    })
+                    .count()
+            }
+            BuiltinPerspective::Pomodoro => {
+                usize::from(db.pomodoro.status == flowlist_core::model::PomodoroStatus::Running)
+            }
         }
     }
 
@@ -12770,6 +12818,18 @@ impl FlowlistApp {
                     })
                     .child(
                         div()
+                            .id("island-toggle")
+                            .flow_tip(self, cx, theme, "Toggle side island (pomodoro + routines)")
+                            .child(self.with_header_label(
+                                widgets::icon_button(theme, Icon::PanelRight, self.island_open),
+                                "Island",
+                            ))
+                            .on_click(cx.listener(|this, _, _, cx| {
+                                this.toggle_island(cx);
+                            })),
+                    )
+                    .child(
+                        div()
                             .id("inspector")
                             .flow_tip(self, cx, theme, "Toggle inspector (i)")
                             .child(self.with_header_label(
@@ -12859,6 +12919,18 @@ impl FlowlistApp {
             })
             .count();
         let selected = self.selected.len();
+        let pomo_status = {
+            let state = &db.pomodoro;
+            match state.status {
+                flowlist_core::model::PomodoroStatus::Running
+                | flowlist_core::model::PomodoroStatus::Paused => Some(format!(
+                    "{} {}",
+                    state.phase.label(),
+                    state.format_remaining(at, &db.settings.pomodoro)
+                )),
+                _ => None,
+            }
+        };
         let undo = self
             .store
             .undo_label()
@@ -12888,6 +12960,22 @@ impl FlowlistApp {
                             div()
                                 .text_color(theme.accent)
                                 .child(format!("{selected} selected")),
+                        )
+                    })
+                    .when_some(pomo_status, |this, text| {
+                        this.child(
+                            div()
+                                .id("status-pomodoro")
+                                .cursor_pointer()
+                                .hover(|style| style.text_color(theme.accent))
+                                .text_color(theme.accent)
+                                .child(text)
+                                .on_click(cx.listener(|this, _, _, cx| {
+                                    this.open_view(
+                                        View::Builtin(BuiltinPerspective::Pomodoro),
+                                        cx,
+                                    );
+                                })),
                         )
                     })
                     .child(
@@ -13901,6 +13989,16 @@ fn open_main_window(
                 }
             };
             let app = cx.new(|cx| FlowlistApp::new(store, cx));
+            // Reopen the side island when this device left it open. GUI
+            // probes set FLOWLIST_TEST_STATE and drive a single window, so
+            // they never inherit a second one from a saved session.
+            if app.read(cx).island_open && std::env::var_os("FLOWLIST_TEST_STATE").is_none() {
+                let (theme, side) = {
+                    let app_view = app.read(cx);
+                    (app_view.theme, app_view.island_side)
+                };
+                let _ = island::show(cx, window_paths.clone(), theme, side, false);
+            }
             // Alt+F4 and the taskbar's Close command bypass the header
             // button; keep the same background-reminder rule for them.
             #[cfg(target_os = "windows")]

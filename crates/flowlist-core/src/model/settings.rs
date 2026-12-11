@@ -6,6 +6,7 @@ use std::collections::BTreeSet;
 use chrono::NaiveTime;
 use serde::{Deserialize, Serialize};
 
+use super::pomodoro::PomodoroConfig;
 use super::tag::Geo;
 use crate::ids::TagId;
 
@@ -123,6 +124,10 @@ pub struct Settings {
     /// How Columns-layout values align inside their cell.
     #[serde(default)]
     pub column_value_align: ColumnAlign,
+    /// Pomodoro cycle lengths and auto-start choices, shared by every
+    /// front end through the library file.
+    #[serde(default)]
+    pub pomodoro: PomodoroConfig,
 }
 
 /// Sidebar presentation, kept in the library so every client agrees on what
@@ -289,6 +294,7 @@ impl Default for Settings {
             auto_archive_closed_projects: true,
             column_header_align: ColumnAlign::Center,
             column_value_align: ColumnAlign::Center,
+            pomodoro: PomodoroConfig::default(),
         }
     }
 }

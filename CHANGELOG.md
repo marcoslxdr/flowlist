@@ -1,5 +1,30 @@
 # Changelog
 
+## Unreleased
+
+- **Daily routines.** Habits that need more than one check a day — brush
+  teeth 3×, shower 2× — now live in the library. A routine carries its
+  checks-per-day, weekdays, start/end dates and pause state; checks are
+  bucketed by local date, so a new day starts empty, completion means every
+  expected check is ticked, and streaks survive rest days. The Routines
+  perspective paints one clickable dot per expected check, and
+  `flowlist routine add|list|check|uncheck|set|edit|delete` plus the MCP
+  routine tools share the same undoable commands.
+
+- **Pomodoro timer.** A complete focus / short-break / long-break cycle in
+  the library: configurable lengths, a long break every N sessions,
+  auto-start switches, pause/resume/skip/stop/reset, and an optional linked
+  task. The Pomodoro perspective shows the countdown, cycle progress and
+  setup steppers; the status bar carries the running remainder;
+  `flowlist pomodoro …` and the MCP `pomodoro_control` tool drive the same
+  timer.
+
+- **Side island.** A floating pill pinned to the left or right edge of the
+  screen (header panel button, remembered per device) with the pomodoro
+  countdown, today's routine totals and today's task count. Click to expand
+  it into a card with timer controls, tappable routine checks and the next
+  due task; move the pointer away, flip its edge, or close it from the card.
+
 ## 0.14.1
 
 The macOS patch after 0.14.0. It adds the Review calendar and restores the

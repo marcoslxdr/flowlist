@@ -99,6 +99,8 @@ fn glyph(perspective: BuiltinPerspective) -> Icon {
     match perspective {
         BuiltinPerspective::Inbox => Icon::Inbox,
         BuiltinPerspective::Today => Icon::Sun,
+        BuiltinPerspective::Routines => Icon::ListChecks,
+        BuiltinPerspective::Pomodoro => Icon::Clock,
         BuiltinPerspective::Projects => Icon::Projects,
         BuiltinPerspective::Forecast => Icon::Forecast,
         BuiltinPerspective::Flagged => Icon::Flagged,

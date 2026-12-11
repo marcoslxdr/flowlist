@@ -10,8 +10,8 @@ use anyhow::{Context, Result, anyhow, bail};
 use serde_json::{Value, json};
 
 use flowlist_core::command::{
-    Command as CoreCommand, ImportMode, NewProject, NewTask, ProjectPatch, SettingsPatch, TagPatch,
-    TaskPatch, TaskPlacement,
+    Command as CoreCommand, ImportMode, NewProject, NewRoutine, NewTask, ProjectPatch,
+    RoutinePatch, SettingsPatch, TagPatch, TaskPatch, TaskPlacement,
 };
 use flowlist_core::db::{ContainerPosition, Db, Position};
 use flowlist_core::ids::{ChecklistId, ContainerId, FolderId, ProjectId, TagId, TaskId};
@@ -24,7 +24,7 @@ use flowlist_core::paths::DataPaths;
 use flowlist_core::persist;
 use flowlist_core::query::{self, Group};
 use flowlist_core::store::Store;
-use flowlist_core::time::{Stamp, local_date, now};
+use flowlist_core::time::{Stamp, local_date, now, parse_weekday};
 use flowlist_core::{export, search as search_engine, stats, taskpaper};
 
 use crate::render;
@@ -233,6 +233,14 @@ impl Server {
             "create_perspective" => self.tool_create_perspective(args),
             "update_perspective" => self.tool_update_perspective(args),
             "delete_perspective" => self.tool_delete_perspective(args),
+            "list_routines" => self.tool_list_routines(args),
+            "create_routine" => self.tool_create_routine(args),
+            "update_routine" => self.tool_update_routine(args),
+            "check_routine" => self.tool_check_routine(args),
+            "set_routine_checks" => self.tool_set_routine_checks(args),
+            "delete_routine" => self.tool_delete_routine(args),
+            "pomodoro_status" => self.tool_pomodoro_status(args),
+            "pomodoro_control" => self.tool_pomodoro_control(args),
             "get_settings" => self.tool_get_settings(args),
             "update_settings" => self.tool_update_settings(args),
             "review_list" => self.tool_review_list(args),
@@ -907,8 +915,7 @@ impl Server {
         if let Some(icon) = string_arg(args, "icon")? {
             project.icon = parse_project_icon(&icon)?;
         }
-        project.fullscreen_reminder =
-            bool_arg(args, "fullscreen_reminder")?.unwrap_or(false);
+        project.fullscreen_reminder = bool_arg(args, "fullscreen_reminder")?.unwrap_or(false);
         project.attachments = string_array(args, "attachments")?;
         let outcome = self.store.execute(CoreCommand::CreateProject(project))?;
         let created = outcome.created.first().cloned().unwrap_or_default();
@@ -1286,6 +1293,197 @@ impl Server {
         self.store
             .execute(CoreCommand::DeletePerspective { id: id.clone() })?;
         Ok(json!({"deleted": id.to_string()}))
+    }
+
+    // ----------------------------------------------------- routines & pomodoro
+
+    fn sync_pomodoro(&mut self) {
+        let at = now();
+        let due = {
+            let db = self.store.db();
+            db.pomodoro.status == flowlist_core::model::PomodoroStatus::Running
+                && db.pomodoro.remaining_at(at, &db.settings.pomodoro) == 0
+        };
+        if due {
+            let _ = self.store.execute(CoreCommand::PomodoroTick);
+        }
+    }
+
+    fn tool_list_routines(&mut self, args: &Value) -> Result<Value> {
+        self.store.refresh()?;
+        let only_today = bool_arg(args, "today_only")?.unwrap_or(false);
+        let today = local_date(now());
+        let at = now();
+        let routines: Vec<Value> = self
+            .store
+            .db()
+            .routines
+            .values()
+            .filter(|routine| !only_today || routine.is_scheduled_on(today))
+            .map(|routine| render::routine_value(self.store.db(), routine, at))
+            .collect();
+        Ok(json!({
+            "date": today.format("%Y-%m-%d").to_string(),
+            "routines": routines,
+        }))
+    }
+
+    fn tool_create_routine(&mut self, args: &Value) -> Result<Value> {
+        let title = require_string(args, "title")?;
+        let mut routine = NewRoutine::new(title);
+        if let Some(notes) = string_arg(args, "notes")? {
+            routine.notes = notes;
+        }
+        if let Some(checks) = optional_u32(args, "checks_per_day")? {
+            routine.checks_per_day = checks;
+        }
+        if args.get("weekdays").is_some_and(|value| !value.is_null()) {
+            routine.weekdays = routine_weekday_mask(&string_array(args, "weekdays")?)?;
+        } else if let Some(mask) = optional_u32(args, "weekdays_mask")? {
+            routine.weekdays =
+                u8::try_from(mask).map_err(|_| anyhow!("weekdays_mask must fit in a byte"))?;
+        }
+        if let Some(start) = string_arg(args, "start_date")? {
+            routine.start_date = Some(parse_routine_date_arg(&start)?);
+        }
+        if let Some(end) = string_arg(args, "end_date")? {
+            routine.end_date = Some(parse_routine_date_arg(&end)?);
+        }
+        if let Some(active) = bool_arg(args, "active")? {
+            routine.active = active;
+        }
+        let outcome = self.store.execute(CoreCommand::CreateRoutine(routine))?;
+        let id_spec = outcome
+            .created
+            .first()
+            .cloned()
+            .ok_or_else(|| anyhow!("routine was not created"))?;
+        let id = self.store.db().resolve_routine(&id_spec)?;
+        let routine = self.store.db().routine(&id)?;
+        Ok(render::routine_value(self.store.db(), routine, now()))
+    }
+
+    fn tool_update_routine(&mut self, args: &Value) -> Result<Value> {
+        let spec = require_string(args, "id")?;
+        let id = self.store.db().resolve_routine(&spec)?;
+        let mut patch = RoutinePatch::default();
+        patch.title = string_arg(args, "title")?;
+        patch.notes = string_arg(args, "notes")?;
+        patch.checks_per_day = optional_u32(args, "checks_per_day")?;
+        if args.get("weekdays").is_some_and(|value| !value.is_null()) {
+            patch.weekdays = Some(routine_weekday_mask(&string_array(args, "weekdays")?)?);
+        } else if let Some(mask) = optional_u32(args, "weekdays_mask")? {
+            patch.weekdays =
+                Some(u8::try_from(mask).map_err(|_| anyhow!("weekdays_mask must fit in a byte"))?);
+        }
+        patch.active = bool_arg(args, "active")?;
+        patch.start_date = routine_date_patch(args, "start_date")?;
+        patch.end_date = routine_date_patch(args, "end_date")?;
+        self.store.execute(CoreCommand::UpdateRoutine {
+            id: id.clone(),
+            patch,
+        })?;
+        let routine = self.store.db().routine(&id)?;
+        Ok(render::routine_value(self.store.db(), routine, now()))
+    }
+
+    fn tool_check_routine(&mut self, args: &Value) -> Result<Value> {
+        let spec = require_string(args, "id")?;
+        let id = self.store.db().resolve_routine(&spec)?;
+        let date = routine_date_arg(args, "date")?.unwrap_or_else(|| local_date(now()));
+        self.store.execute(CoreCommand::CheckRoutine {
+            id: id.clone(),
+            date,
+        })?;
+        let routine = self.store.db().routine(&id)?;
+        Ok(render::routine_value(self.store.db(), routine, now()))
+    }
+
+    fn tool_set_routine_checks(&mut self, args: &Value) -> Result<Value> {
+        let spec = require_string(args, "id")?;
+        let id = self.store.db().resolve_routine(&spec)?;
+        let count = optional_u32(args, "count")?
+            .ok_or_else(|| anyhow!("missing required argument: count"))?;
+        let date = routine_date_arg(args, "date")?.unwrap_or_else(|| local_date(now()));
+        self.store.execute(CoreCommand::SetRoutineChecks {
+            id: id.clone(),
+            date,
+            count,
+        })?;
+        let routine = self.store.db().routine(&id)?;
+        Ok(render::routine_value(self.store.db(), routine, now()))
+    }
+
+    fn tool_delete_routine(&mut self, args: &Value) -> Result<Value> {
+        let spec = require_string(args, "id")?;
+        let id = self.store.db().resolve_routine(&spec)?;
+        self.store
+            .execute(CoreCommand::DeleteRoutine { id: id.clone() })?;
+        Ok(json!({"deleted": id.to_string(), "short_id": id.short()}))
+    }
+
+    fn tool_pomodoro_status(&mut self, _args: &Value) -> Result<Value> {
+        self.sync_pomodoro();
+        Ok(render::pomodoro_value(self.store.db(), now()))
+    }
+
+    fn tool_pomodoro_control(&mut self, args: &Value) -> Result<Value> {
+        let action = require_string(args, "action")?;
+        if action != "tick" {
+            self.sync_pomodoro();
+        }
+        let command = match action.as_str() {
+            "start" => {
+                let task = match string_arg(args, "task")? {
+                    Some(spec) if !spec.eq_ignore_ascii_case("none") => {
+                        Some(self.store.db().resolve_task(&spec)?)
+                    }
+                    _ => None,
+                };
+                CoreCommand::PomodoroStart { task }
+            }
+            "pause" => CoreCommand::PomodoroPause,
+            "resume" => CoreCommand::PomodoroResume,
+            "skip" => CoreCommand::PomodoroSkip,
+            "stop" => CoreCommand::PomodoroStop,
+            "unlink" => CoreCommand::PomodoroUnlinkTask,
+            "reset" => CoreCommand::PomodoroReset {
+                all: bool_arg(args, "all")?.unwrap_or(false),
+            },
+            "tick" => CoreCommand::PomodoroTick,
+            "configure" => {
+                let mut config = self.store.db().settings.pomodoro.clone();
+                if let Some(value) = optional_u32(args, "focus_min")? {
+                    config.focus_min = value;
+                }
+                if let Some(value) = optional_u32(args, "short_break_min")? {
+                    config.short_break_min = value;
+                }
+                if let Some(value) = optional_u32(args, "long_break_min")? {
+                    config.long_break_min = value;
+                }
+                if let Some(value) = optional_u32(args, "cycles_before_long_break")? {
+                    config.cycles_before_long_break = value;
+                }
+                if let Some(value) = bool_arg(args, "auto_start_breaks")? {
+                    config.auto_start_breaks = value;
+                }
+                if let Some(value) = bool_arg(args, "auto_start_focus")? {
+                    config.auto_start_focus = value;
+                }
+                CoreCommand::PomodoroSetConfig { config }
+            }
+            other => {
+                bail!(
+                    "unknown pomodoro action: {other} (start, pause, resume, skip, stop, unlink, reset, tick or configure)"
+                )
+            }
+        };
+        let outcome = self.store.execute(command)?;
+        Ok(json!({
+            "message": outcome.message,
+            "pomodoro": render::pomodoro_value(self.store.db(), now()),
+        }))
     }
 
     // -------------------------------------------------------------- settings
@@ -2116,7 +2314,10 @@ fn tool_definitions() -> Vec<Value> {
         tool(
             "delete_perspective",
             "Delete a saved perspective.",
-            schema(json!({"id": s("Perspective id, short id or name")}), &["id"]),
+            schema(
+                json!({"id": s("Perspective id, short id or name")}),
+                &["id"],
+            ),
         ),
         tool(
             "get_settings",
@@ -2202,6 +2403,100 @@ fn tool_definitions() -> Vec<Value> {
             ),
         ),
         tool(
+            "list_routines",
+            "List daily routines with today's check progress and streaks. today_only restricts to routines scheduled today.",
+            schema(
+                json!({"today_only": b("Only routines scheduled today")}),
+                &[],
+            ),
+        ),
+        tool(
+            "create_routine",
+            "Create a daily routine that expects several checks per scheduled day, e.g. brush teeth 3 times a day.",
+            schema(
+                json!({
+                    "title": s("Routine title, e.g. Brush teeth"),
+                    "notes": s("Notes"),
+                    "checks_per_day": n("Checks expected each scheduled day, 1-12"),
+                    "weekdays": arr("Weekday codes the routine runs on: mon, tue, wed, thu, fri, sat, sun (omit for daily)"),
+                    "weekdays_mask": n("Alternative weekday bitmask, Monday first (bit 0 = Monday)"),
+                    "start_date": s("First scheduled date, YYYY-MM-DD"),
+                    "end_date": s("Last scheduled date, YYYY-MM-DD"),
+                    "active": b("Whether the routine is active (default true)"),
+                }),
+                &["title"],
+            ),
+        ),
+        tool(
+            "update_routine",
+            "Update a routine. Omit a field to leave it unchanged; send null start_date/end_date to clear a bound.",
+            schema(
+                json!({
+                    "id": s("Routine id or prefix"),
+                    "title": s("New title"),
+                    "notes": s("New notes"),
+                    "checks_per_day": n("Checks expected each scheduled day, 1-12"),
+                    "weekdays": arr("Weekday codes: mon, tue, wed, thu, fri, sat, sun"),
+                    "weekdays_mask": n("Alternative weekday bitmask, Monday first"),
+                    "start_date": s("First scheduled date YYYY-MM-DD, or null to clear"),
+                    "end_date": s("Last scheduled date YYYY-MM-DD, or null to clear"),
+                    "active": b("Pause (false) or resume (true) the routine"),
+                }),
+                &["id"],
+            ),
+        ),
+        tool(
+            "check_routine",
+            "Record one more check on a routine for a date (default today). Reaching checks_per_day completes the day.",
+            schema(
+                json!({
+                    "id": s("Routine id or prefix"),
+                    "date": s("Local date YYYY-MM-DD (default today)"),
+                }),
+                &["id"],
+            ),
+        ),
+        tool(
+            "set_routine_checks",
+            "Set a routine's check count for a date directly (default today).",
+            schema(
+                json!({
+                    "id": s("Routine id or prefix"),
+                    "count": n("Checks done that day, 0 up to checks_per_day"),
+                    "date": s("Local date YYYY-MM-DD (default today)"),
+                }),
+                &["id", "count"],
+            ),
+        ),
+        tool(
+            "delete_routine",
+            "Delete a routine and its check history (undoable).",
+            schema(json!({"id": s("Routine id or prefix")}), &["id"]),
+        ),
+        tool(
+            "pomodoro_status",
+            "Show the pomodoro timer: phase, status, remaining time, cycle, completed sessions, linked task and config. Advances a due phase first.",
+            schema(json!({}), &[]),
+        ),
+        tool(
+            "pomodoro_control",
+            "Control the pomodoro timer. action: start (optional task to link), pause, resume, skip, stop, unlink, reset (all=true starts a new set), tick (advance if due), or configure (focus_min, short_break_min, long_break_min, cycles_before_long_break, auto_start_breaks, auto_start_focus).",
+            schema(
+                json!({
+                    "action": s("start | pause | resume | skip | stop | unlink | reset | tick | configure"),
+                    "task": s("Task id or prefix to link on start; omit to keep the current link"),
+                    "all": b("For reset: true starts a completely new set"),
+                    "focus_min": n("Focus minutes for configure, 1-180"),
+                    "short_break_min": n("Short break minutes for configure, 1-180"),
+                    "long_break_min": n("Long break minutes for configure, 1-180"),
+                    "cycles_before_long_break": n("Focus sessions before a long break, 1-12"),
+                    "auto_start_breaks": b("Auto-start breaks after a completed focus"),
+                    "auto_start_focus": b("Auto-start focus after a break"),
+                }),
+                &["action"],
+            ),
+        ),
+        tool(
             "library_info",
             "Paths, schema revision, undo state, counters and built-in perspectives.",
             schema(json!({}), &[]),
@@ -2210,6 +2505,38 @@ fn tool_definitions() -> Vec<Value> {
 }
 
 // ------------------------------------------------------------------- helpers
+
+fn routine_weekday_mask(values: &[String]) -> Result<u8> {
+    let mut mask = 0u8;
+    for value in values {
+        let day = parse_weekday(value)
+            .ok_or_else(|| anyhow!("unknown weekday “{value}” (use mon, tue, wed, …)"))?;
+        mask |= 1u8 << day.num_days_from_monday();
+    }
+    Ok(mask)
+}
+
+fn parse_routine_date_arg(value: &str) -> Result<chrono::NaiveDate> {
+    chrono::NaiveDate::parse_from_str(value.trim(), "%Y-%m-%d")
+        .map_err(|_| anyhow!("date must be YYYY-MM-DD, got “{value}”"))
+}
+
+fn routine_date_arg(args: &Value, key: &str) -> Result<Option<chrono::NaiveDate>> {
+    match string_arg(args, key)? {
+        Some(value) => Ok(Some(parse_routine_date_arg(&value)?)),
+        None => Ok(None),
+    }
+}
+
+/// A present `null` clears the bound; an absent field leaves it unchanged.
+fn routine_date_patch(args: &Value, key: &str) -> Result<Option<Option<chrono::NaiveDate>>> {
+    match args.get(key) {
+        None => Ok(None),
+        Some(Value::Null) => Ok(Some(None)),
+        Some(Value::String(value)) => Ok(Some(Some(parse_routine_date_arg(value)?))),
+        Some(_) => bail!("{key} must be a YYYY-MM-DD string or null"),
+    }
+}
 
 fn require_string(args: &Value, key: &str) -> Result<String> {
     args.get(key)
@@ -2315,8 +2642,7 @@ fn estimate_patch(args: &Value) -> Result<Option<Option<u32>>> {
             let value = number
                 .as_u64()
                 .ok_or_else(|| anyhow!("estimate_min must be a whole number of minutes"))?;
-            let value = u32::try_from(value)
-                .map_err(|_| anyhow!("estimate_min is too large"))?;
+            let value = u32::try_from(value).map_err(|_| anyhow!("estimate_min is too large"))?;
             if value == 0 {
                 bail!("estimate_min must be greater than zero");
             }
@@ -2409,8 +2735,9 @@ fn apply_perspective_args(perspective: &mut Perspective, args: &Value) -> Result
     if let Some(filter) = args.get("filter") {
         perspective.filter = match filter {
             Value::Null => FilterNode::All(Vec::new()),
-            Value::String(value) => serde_json::from_str(value)
-                .context("filter must be a JSON filter tree")?,
+            Value::String(value) => {
+                serde_json::from_str(value).context("filter must be a JSON filter tree")?
+            }
             value => serde_json::from_value(value.clone())
                 .context("filter must be a JSON filter tree")?,
         };
@@ -2457,10 +2784,7 @@ fn settings_patch(args: &Value, db: &Db) -> Result<SettingsPatch> {
     patch.changed_days = optional_u32(args, "changed_days")?;
     patch.due_soon_days = optional_u32(args, "due_soon_days")?;
     patch.trash_retention_days = optional_u32(args, "trash_retention_days")?;
-    for (key, target) in [
-        ("column_header_align", 0),
-        ("column_value_align", 1),
-    ] {
+    for (key, target) in [("column_header_align", 0), ("column_value_align", 1)] {
         if let Some(value) = args.get(key) {
             let text = value
                 .as_str()
@@ -2532,17 +2856,13 @@ fn settings_patch(args: &Value, db: &Db) -> Result<SettingsPatch> {
     patch.forecast_flagged = bool_arg(args, "forecast_flagged")?;
     patch.default_defer_notification = bool_arg(args, "default_defer_notification")?;
     patch.default_planned_notification = bool_arg(args, "default_planned_notification")?;
-    patch.default_latest_start_notification =
-        bool_arg(args, "default_latest_start_notification")?;
+    patch.default_latest_start_notification = bool_arg(args, "default_latest_start_notification")?;
     patch.default_due_notification = bool_arg(args, "default_due_notification")?;
     patch.auto_archive_closed_projects = bool_arg(args, "auto_archive_closed_projects")?;
     Ok(patch)
 }
 
-fn optional_time_arg(
-    args: &Value,
-    key: &str,
-) -> Result<Option<Option<chrono::NaiveTime>>> {
+fn optional_time_arg(args: &Value, key: &str) -> Result<Option<Option<chrono::NaiveTime>>> {
     match args.get(key) {
         None => Ok(None),
         Some(Value::Null) => Ok(Some(None)),
@@ -2807,9 +3127,7 @@ mod tests {
     #[test]
     fn archive_tools_hide_and_restore_projects() {
         let (_dir, mut server) = server();
-        server
-            .tool_create_folder(&json!({"path": "Work"}))
-            .unwrap();
+        server.tool_create_folder(&json!({"path": "Work"})).unwrap();
         let alpha = server
             .tool_create_project(&json!({"name": "Alpha", "folder": "Work"}))
             .unwrap();
@@ -2877,13 +3195,17 @@ mod tests {
         assert_eq!(updated["description"], "Flagged work");
 
         let listed = server.tool_list_perspectives(&json!({})).unwrap();
-        assert!(listed["perspectives"].as_array().unwrap().iter().any(|p| p["id"] == id));
+        assert!(
+            listed["perspectives"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .any(|p| p["id"] == id)
+        );
 
         server.tool_delete_perspective(&json!({"id": id})).unwrap();
         assert!(
-            !server
-                .tool_list_perspectives(&json!({}))
-                .unwrap()["perspectives"]
+            !server.tool_list_perspectives(&json!({})).unwrap()["perspectives"]
                 .as_array()
                 .unwrap()
                 .iter()
@@ -2894,7 +3216,9 @@ mod tests {
     #[test]
     fn tag_and_folder_management_tools_work() {
         let (_dir, mut server) = server();
-        let tag = server.tool_create_tag(&json!({"path": "area/alpha"})).unwrap();
+        let tag = server
+            .tool_create_tag(&json!({"path": "area/alpha"}))
+            .unwrap();
         let tag_id = tag["id"].as_str().unwrap().to_string();
         let renamed = server
             .tool_update_tag(&json!({"id": tag_id, "name": "beta", "status": "blocked"}))
@@ -2903,7 +3227,9 @@ mod tests {
         assert_eq!(renamed["status_key"], "blocked");
 
         server.tool_create_folder(&json!({"path": "Work"})).unwrap();
-        server.tool_create_folder(&json!({"path": "Work/Client"})).unwrap();
+        server
+            .tool_create_folder(&json!({"path": "Work/Client"}))
+            .unwrap();
         let renamed = server
             .tool_rename_folder(&json!({"id": "Work/Client", "name": "Client2"}))
             .unwrap();
@@ -2912,11 +3238,11 @@ mod tests {
             .tool_move_folder(&json!({"id": "Work/Client2", "parent": "none"}))
             .unwrap();
         assert_eq!(moved["path"], "Client2");
-        server.tool_delete_folder(&json!({"id": "Client2"})).unwrap();
+        server
+            .tool_delete_folder(&json!({"id": "Client2"}))
+            .unwrap();
         assert!(
-            !server
-                .tool_list_folders(&json!({}))
-                .unwrap()["folders"]
+            !server.tool_list_folders(&json!({})).unwrap()["folders"]
                 .as_array()
                 .unwrap()
                 .iter()
@@ -2982,5 +3308,4 @@ mod tests {
             .unwrap();
         assert!(filtered.to_string().contains("groups"));
     }
-
 }

@@ -961,7 +961,7 @@ pub(super) fn restore_app(_hwnd: isize) {}
 /// so the level is raised here: the panel behaves like Things' quick entry and
 /// stays visible when another app comes forward.
 #[cfg(target_os = "macos")]
-fn float_panel(window: &Window) {
+pub(super) fn float_panel(window: &Window) {
     use objc::runtime::Object;
     use objc::{msg_send, sel, sel_impl};
     use raw_window_handle::RawWindowHandle;
@@ -1004,7 +1004,7 @@ fn float_panel(window: &Window) {
 }
 
 #[cfg(not(target_os = "macos"))]
-fn float_panel(_window: &Window) {}
+pub(super) fn float_panel(_window: &Window) {}
 
 #[cfg(target_os = "macos")]
 fn app_is_active() -> bool {

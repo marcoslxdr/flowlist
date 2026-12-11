@@ -23,6 +23,18 @@ reach them without the mouse.
 | Gear | Settings (⌘,) | `⌘,` |
 | Moon / sun | Switch to dark/light mode (⌘T) | `⌘T`, or `t` in vim mode |
 | Info (i) | Toggle inspector (i) | `i` or `⌘I` |
+| Side island (panel icon) | Toggle side island (pomodoro + routines) | Text buttons in the Pomodoro panel (“Show/Hide side island”) and on the island card itself |
+
+### Routines, Pomodoro and the side island
+
+The Pomodoro panel's controls are labelled text buttons (Start, Pause,
+Resume, Skip, Stop, Reset set, Unlink task) and its setup steppers are
+± buttons with the current value in text. The Routines panel's per-check
+dots are pointer targets; the same checks are reachable without the mouse
+through `flowlist routine check|uncheck|set` and the MCP routine tools,
+and each dot click is one undoable step (`⌘Z`). The island mirrors the
+pomodoro controls and routine dots as labelled buttons on its card, and
+collapses when the pointer leaves it — no keyboard trap either way.
 
 ### Quick capture panel
 
