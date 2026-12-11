@@ -3214,6 +3214,60 @@ mod tests {
     }
 
     #[test]
+    fn routine_and_pomodoro_tools_round_trip() {
+        let (_dir, mut server) = server();
+        let created = server
+            .tool_create_routine(&json!({"title": "Brush teeth", "checks_per_day": 3}))
+            .unwrap();
+        assert_eq!(created["checks_per_day"], 3);
+        assert_eq!(created["done_today"], 0);
+        let id = created["id"].as_str().unwrap().to_string();
+
+        let mut after = json!(null);
+        for done in 1..=3 {
+            after = server.tool_check_routine(&json!({"id": id})).unwrap();
+            assert_eq!(after["done_today"], done);
+        }
+        assert_eq!(after["complete_today"], true);
+
+        let listed = server
+            .tool_list_routines(&json!({"today_only": true}))
+            .unwrap();
+        let routines = listed["routines"].as_array().unwrap();
+        assert_eq!(routines.len(), 1);
+        assert_eq!(routines[0]["remaining_today"], 0);
+
+        let reset = server
+            .tool_set_routine_checks(&json!({"id": id, "count": 1}))
+            .unwrap();
+        assert_eq!(reset["done_today"], 1);
+
+        let task = server.tool_add_task(&json!({"title": "Deep work"})).unwrap();
+        let task_id = task["id"].as_str().unwrap().to_string();
+        let started = server
+            .tool_pomodoro_control(&json!({"action": "start", "task": task_id}))
+            .unwrap();
+        assert_eq!(started["pomodoro"]["status"], "running");
+        assert_eq!(started["pomodoro"]["task_title"], "Deep work");
+        let paused = server
+            .tool_pomodoro_control(&json!({"action": "pause"}))
+            .unwrap();
+        assert_eq!(paused["pomodoro"]["status"], "paused");
+        let status = server.tool_pomodoro_status(&json!({})).unwrap();
+        assert_eq!(status["status"], "paused");
+        assert_eq!(status["phase"], "focus");
+
+        assert!(
+            server
+                .tool_create_routine(&json!({"title": "Bad", "checks_per_day": 0}))
+                .is_err()
+        );
+        server.tool_delete_routine(&json!({"id": id})).unwrap();
+        let listed = server.tool_list_routines(&json!({})).unwrap();
+        assert_eq!(listed["routines"].as_array().unwrap().len(), 0);
+    }
+
+    #[test]
     fn tag_and_folder_management_tools_work() {
         let (_dir, mut server) = server();
         let tag = server

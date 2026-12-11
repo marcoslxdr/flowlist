@@ -158,10 +158,18 @@ mkdir -p dist/dmg-root
 cp -R "$app" dist/dmg-root/Flowlist.app
 ln -s /Applications dist/dmg-root/Applications
 rm -f "$dmg"
+dmg_ok=0
 if hdiutil create -volname "Flowlist" -srcfolder dist/dmg-root -ov -format UDZO "$dmg" >/dev/null; then
 	echo "release image: $dmg"
+	dmg_ok=1
 else
 	echo "warning: could not create $dmg" >&2
 fi
 rm -rf dist/dmg-root
+# A release without its DMG is a failed release, not a warning: the zip
+# alone would silently ship through the in-app updater's asset pick.
+if [ "$dmg_ok" != 1 ]; then
+	echo "error: could not create $dmg" >&2
+	exit 1
+fi
 echo "launch with: open $app"

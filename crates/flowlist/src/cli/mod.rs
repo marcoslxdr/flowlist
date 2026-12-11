@@ -5734,30 +5734,19 @@ fn cmd_import(cli: &Cli, args: ImportArgs, paint: &Paint) -> Result<()> {
 fn cmd_doctor(cli: &Cli, args: DoctorArgs, paint: &Paint) -> Result<()> {
     let mut store = open_store(cli)?;
     store.refresh()?;
-    let db = store.db().clone();
-    let counts = stats::compute(&db, now());
     let mut fixes = Vec::new();
     if args.fix {
-        let mut repaired = db.clone();
-        fixes = repaired.repair();
-        if !fixes.is_empty() {
-            repaired.validate()?;
-            let mut data = store.data().clone();
-            data.db = repaired;
-            data.revision = data.revision.saturating_add(1);
-            data.updated_at = now();
-            persist::save_data(store.paths(), &data)?;
-            let mut history = persist::HistoryFile::new(&data.db, data.revision);
-            history.entries.clear();
-            history.entries.push(persist::HistoryEntry {
-                label: "Repaired library".to_string(),
-                at: now(),
-                revision: data.revision,
-                state: data.db.clone(),
-            });
-            persist::save_history(store.paths(), &history)?;
+        // Peek on a clone so a healthy library is left untouched (no
+        // revision bump); the authoritative repair then runs inside the
+        // store lock with validation and undo history intact.
+        let mut peek = store.db().clone();
+        if !peek.repair().is_empty() {
+            fixes = store.repair()?;
         }
     }
+    // Report from the post-repair state, not the pre-repair clone.
+    let db = store.db().clone();
+    let counts = stats::compute(&db, now());
     let paths = store.paths();
     if cli.json {
         inform!(

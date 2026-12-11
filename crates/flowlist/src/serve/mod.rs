@@ -142,10 +142,11 @@ pub fn load_mobile(root: &Path) -> MobileFile {
 }
 
 pub fn save_mobile(root: &Path, file: &MobileFile) -> Result<()> {
-    std::fs::create_dir_all(root)?;
     let path = mobile_path(root);
     let text = serde_json::to_string_pretty(file)?;
-    std::fs::write(&path, text)?;
+    // Atomic write: a crash mid-write must not truncate the paired-device
+    // file into silently resetting every device.
+    flowlist_core::persist::atomic::atomic_write(&path, text.as_bytes())?;
     #[cfg(unix)]
     {
         use std::os::unix::fs::PermissionsExt;
@@ -392,7 +393,16 @@ fn accept_loop(listener: TcpListener, shared: Arc<Shared>, stop: Arc<AtomicBool>
 
 fn write_info(root: &Path, info: &ServeInfo) -> Result<()> {
     let text = serde_json::to_string_pretty(info)?;
-    std::fs::write(info_path(root), text)?;
+    let path = info_path(root);
+    // serve.json carries the live pairing code: write it atomically and
+    // owner-only, like mobile.json, so other local users cannot read the
+    // code inside its pairing window.
+    flowlist_core::persist::atomic::atomic_write(&path, text.as_bytes())?;
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        let _ = std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o600));
+    }
     Ok(())
 }
 

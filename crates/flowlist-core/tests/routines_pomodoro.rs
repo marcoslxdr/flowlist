@@ -271,6 +271,53 @@ fn pomodoro_config_is_validated_and_applies_to_an_armed_timer() {
 }
 
 #[test]
+fn store_repair_fixes_corrupt_routine_and_pomodoro_through_the_lock() {
+    let (_dir, paths) = setup();
+    let mut store = Store::open(paths.clone()).unwrap();
+    let id = add_routine(&mut store, "Brush teeth", 3);
+    store
+        .execute(Command::PomodoroSetConfig {
+            config: PomodoroConfig {
+                focus_min: 50,
+                ..PomodoroConfig::default()
+            },
+        })
+        .unwrap();
+
+    // Damage the file under the open store: impossible routine checks,
+    // impossible pomodoro focus and a zero cycle.
+    let data_path = paths.data();
+    let mut data: serde_json::Value =
+        serde_json::from_slice(&std::fs::read(&data_path).unwrap()).unwrap();
+    data["db"]["routines"][id.as_str()]["checks_per_day"] = serde_json::Value::from(0);
+    data["db"]["settings"]["pomodoro"]["focus_min"] = serde_json::Value::from(0);
+    data["db"]["pomodoro"]["cycle"] = serde_json::Value::from(0);
+    std::fs::write(&data_path, serde_json::to_string_pretty(&data).unwrap()).unwrap();
+
+    // The repair reloads under the lock, fixes, validates and persists —
+    // no direct save bypassing history or the transaction file.
+    let fixes = store.repair().unwrap();
+    assert!(
+        fixes.iter().any(|fix| fix.contains("checks per day")),
+        "{fixes:?}"
+    );
+    assert!(
+        fixes.iter().any(|fix| fix.contains("pomodoro focus")),
+        "{fixes:?}"
+    );
+    assert!(fixes.iter().any(|fix| fix.contains("pomodoro cycle")), "{fixes:?}");
+    store.db().validate().unwrap();
+    assert_eq!(store.db().routine(&id).unwrap().checks_per_day, 1);
+    assert_eq!(store.db().settings.pomodoro.focus_min, 25);
+    assert_eq!(store.db().pomodoro.cycle, 1);
+
+    // Reopening serves the repaired state from disk.
+    let reopened = Store::open(paths).unwrap();
+    reopened.db().validate().unwrap();
+    assert_eq!(reopened.db().routine(&id).unwrap().checks_per_day, 1);
+}
+
+#[test]
 fn empty_library_json_gains_routines_and_pomodoro_defaults() {
     let db: Db = serde_json::from_str("{}").unwrap();
     assert!(db.routines.is_empty());

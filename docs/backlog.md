@@ -228,7 +228,7 @@ integrations are tracked separately and are not part of this phase.
       subject, body and attachments into a task, and the GUI shows a
       confirmation sheet first. A share extension still needs Developer ID
       signing.
-- [ ] **Nearby map** — map view alongside the distance-sorted list; wide
+- [x] **Nearby map** — map view alongside the distance-sorted list; wide
       windows put the tasks on the left and the map on the right. MapKit
       snapshot, one pin per located tag with task counts, selection sync and
       an offline schematic fallback (`NFGS8RQE`, 5h).
@@ -861,35 +861,16 @@ product comparison, not a claim of feature parity.
 
 ### Later / evaluate
 
-- **Forecast Tag** — a designated tag marks items for Forecast even without a
-  due or defer date. This is a clean fit for our tag model; add
-  a Settings field that names the tag and include it in the Forecast query.
 - **Phone project grouping** — the Mac and CLI group matching projects by
   folder or date with nested actions. The phone preserves the new fields but
   its editor and list still show a flat Projects block.
-- **Quick Open** — one palette that finds perspectives, folders, projects,
-  tags and plug-ins from anywhere. Flowlist search covers tasks and entities;
-  a command palette would be the next step, not a second search UI.
 - **Clean up resolved items** — the reference app decides when completed rows
   leave the list, and warns before deleting a container that hides completed
   children.
   Add a cleanup policy setting and a pre-delete warning for hidden subtrees.
-- **Review sidebar calendar** — the Review perspective pairs a calendar of
-  upcoming review dates with the project list. Add a mini calendar to our
-  review dashboard.
 - **Latest Start in Forecast and sorting** — the notification already fires at
   due minus estimate. The same derived date is not yet a Forecast filter or a
   sort key.
-- **Column resize, headers and inline editing** — the Mac's per-view row
-  layout has shipped, but the Columns mode still needs draggable column edges,
-  reorderable headers and in-cell editing. Keep it behind the design pass so
-  it does not fragment the one visual language.
-- **Tag status affecting availability** — an On Hold or Dropped tag can make an
-  action unavailable in the reference app. We model tag status but do not yet
-  let it gate availability.
-- **Convert inbox item to project** — a one-command promotion with the item's
-  notes and dates carried across, matching the reference app's Convert to
-  Project.
 - **System capture surfaces** — Quick Entry, Mail Drop, clippings and
   share-sheet capture. Background capture is already in the backlog; treat
   Mail Drop as a separate import path.

@@ -1,8 +1,8 @@
 # Flowlist
 
 **A fast, local-first task manager for macOS, Windows (beta) and Android.**
-Inbox, projects, tags, repeats, reviews and a floating capture panel in one
-native window. A phone app uses the same library — Android is in development
+Inbox, projects, tags, repeats, reviews, daily routines, a pomodoro timer
+and a floating capture panel in one native window. A phone app uses the same library — Android is in development
 but already usable daily — and the `flowlist` CLI and MCP server expose it to
 scripts and AI assistants.
 
@@ -60,6 +60,11 @@ sync service and no telemetry.
 - **Real projects.** Parallel, sequential and single-action projects, folders,
   nested tags, subtasks, repeats that spawn the next occurrence, and review
   schedules you can change later.
+- **Routines and focus.** Habits that need several checks a day (“brush
+  teeth” 3×, “shower” 2×) with streaks, a complete pomodoro timer (focus,
+  short and long breaks, linked task) and a floating side island pinned to
+  either screen edge that keeps the countdown and today's checks visible
+  while you work in other apps.
 - **An inspector that earns its space.** Notes, priority, checklist, subtasks,
   attachments, dates and repeat rules in place. Images and PDFs preview in the
   window instead of opening another app.
@@ -105,9 +110,8 @@ asleep or you are out of range, the phone shows a **Waiting** mark and syncs
 when it can. Everything works offline for reading, capturing and completing.
 
 The app covers Inbox, Today, Forecast, Browse, capture with the same
-`due:`/`#tag`/`::Project` syntax, task detail, complete, trash and undo.
-Editing every field on the phone, a home-screen widget and due notifications are
-next.
+`due:`/`#tag`/`::Project` syntax, full task editing, projects and folders,
+trash and undo, home-screen widgets and due reminders.
 
 ## Capture
 
@@ -135,6 +139,8 @@ After **Settings → About → Install command-line tool**:
 flowlist add 'Draft the launch email #writing ::Website due:friday est:45m'
 flowlist list --today
 flowlist done <ID>
+flowlist routine add 'Brush teeth' --times 3 && flowlist routine check <ID>
+flowlist pomodoro start --task <ID> && flowlist pomodoro status
 flowlist review
 flowlist undo
 ```

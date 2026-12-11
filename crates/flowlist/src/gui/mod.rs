@@ -9631,6 +9631,14 @@ impl FlowlistApp {
             "t" if matches!(self.view, View::Builtin(BuiltinPerspective::Forecast)) => {
                 self.forecast_today();
             }
+            // Shift+H: plain `h` is the vim sidebar-focus motion, so the
+            // Today-only chord is the shifted key, which the vim feed
+            // passes through to this map.
+            "H" if matches!(self.view, View::Builtin(BuiltinPerspective::Today)) => {
+                self.hide_past = !self.hide_past;
+                self.remember_view_options();
+                self.save_session();
+            }
             key if matches!(
                 key,
                 "0" | "1" | "2" | "3" | "4" | "5" | "6" | "7" | "8" | "9"
@@ -12901,23 +12909,18 @@ impl FlowlistApp {
         let theme = self.theme;
         let db = self.store.db();
         let at = now();
-        let open = db
-            .tasks
-            .values()
-            .filter(|task| {
-                !task.completed && !task.is_trashed() && db.task_project_is_open(&task.id)
-            })
-            .count();
-        let available = db
-            .tasks
-            .values()
-            .filter(|task| {
-                !task.completed
-                    && !task.is_trashed()
-                    && db.task_project_is_open(&task.id)
-                    && query::availability::availability(db, &task.id, at).is_available()
-            })
-            .count();
+        // One pass for both counters: availability is the expensive part
+        // (recursive parent walks), so it runs once per open task at most.
+        let (mut open, mut available) = (0usize, 0usize);
+        for task in db.tasks.values() {
+            if task.completed || task.is_trashed() || !db.task_project_is_open(&task.id) {
+                continue;
+            }
+            open += 1;
+            if query::availability::availability(db, &task.id, at).is_available() {
+                available += 1;
+            }
+        }
         let selected = self.selected.len();
         let pomo_status = {
             let state = &db.pomodoro;

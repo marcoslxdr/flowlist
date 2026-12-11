@@ -1,0 +1,54 @@
+name: CI
+
+# The Windows workflow (windows-cli.yml) covers the Windows beta build and
+# installer. This one covers what it cannot: the macOS GUI build and test
+# suite, and the headless core/CLI/MCP suite on Linux. Until now both ran
+# only on the maintainer's Mac.
+
+on:
+  push:
+  pull_request:
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  test-headless:
+    name: Test (Linux, headless)
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+      - name: Build and test without the GUI feature
+        run: cargo test --workspace --no-default-features
+
+  test-macos:
+    name: Test (macOS, GUI)
+    runs-on: macos-latest
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+      - name: Build and test the full workspace including the GUI
+        run: cargo test --workspace
+
+  fmt:
+    name: Format check
+    runs-on: ubuntu-latest
+    # Advisory for now: parts of the tree predate the current rustfmt style
+    # (edition 2024 formatting changed), so this reports drift without
+    # blocking. Drop continue-on-error once the tree is fmt-clean under a
+    # pinned toolchain.
+    continue-on-error: true
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          components: rustfmt
+      - name: Check formatting
+        run: cargo fmt --all --check

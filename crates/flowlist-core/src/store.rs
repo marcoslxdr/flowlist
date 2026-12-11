@@ -491,6 +491,24 @@ impl Store {
         self.mutate(|db, at| command.apply(db, at))
     }
 
+    /// Repair the library through the same locked, transactional path as
+    /// every command: the repair is validated before anything is written,
+    /// the pre-repair state stays in history (so it is undoable), and a
+    /// concurrent writer cannot interleave between read and save. Returns
+    /// the list of fixes applied.
+    pub fn repair(&mut self) -> Result<Vec<String>> {
+        let mut fixes = Vec::new();
+        self.mutate(|db, _at| {
+            fixes = db.repair();
+            Ok(Outcome {
+                label: "Repair library".to_string(),
+                message: Some(format!("Repaired library ({} fix(es))", fixes.len())),
+                ..Outcome::default()
+            })
+        })?;
+        Ok(fixes)
+    }
+
     pub fn undo(&mut self) -> Result<Outcome> {
         self.time_travel(Travel::Undo)
     }

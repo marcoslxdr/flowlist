@@ -13,9 +13,10 @@ use crate::error::{Error, Result};
 use crate::ids::{
     ChecklistId, ContainerId, FolderId, PerspectiveId, ProjectId, RoutineId, TagId, TaskId,
 };
+use crate::model::routine::{EVERY_DAY, MAX_CHECKS_PER_DAY, parse_date_key};
 use crate::model::{
-    Folder, Geo, Perspective, PomodoroState, Project, ProjectStatus, RepeatEnd, Routine, Settings,
-    Tag, TagStatus, Task,
+    Folder, Geo, Perspective, PomodoroState, PomodoroStatus, Project, ProjectStatus, RepeatEnd,
+    Routine, Settings, Tag, TagStatus, Task,
 };
 use crate::time::{Stamp, now};
 
@@ -2470,6 +2471,103 @@ impl Db {
             self.tag_roots.push(id.clone());
             ordered_tags.insert(id.clone());
             repaired.push(format!("re-added tag {id} to root"));
+        }
+
+        // Routines carry invariants validate() enforces (checks range,
+        // weekday mask, sane check buckets, ordered bounds). Clamp them
+        // back into range here so a damaged routine repairs instead of
+        // failing the library open.
+        for routine in self.routines.values_mut() {
+            if routine.title.trim().is_empty() {
+                routine.title = "Untitled routine".to_string();
+                repaired.push(format!("named an untitled routine {}", routine.id));
+            }
+            if !(1..=MAX_CHECKS_PER_DAY).contains(&routine.checks_per_day) {
+                routine.checks_per_day = routine.checks_per_day.clamp(1, MAX_CHECKS_PER_DAY);
+                repaired.push(format!(
+                    "clamped checks per day on routine {}",
+                    routine.id
+                ));
+            }
+            if routine.weekdays & EVERY_DAY == 0 {
+                routine.weekdays = EVERY_DAY;
+                repaired.push(format!("restored weekdays on routine {}", routine.id));
+            }
+            if let (Some(start), Some(end)) = (routine.start_date, routine.end_date)
+                && end < start
+            {
+                routine.end_date = None;
+                repaired.push(format!("cleared inverted end date on routine {}", routine.id));
+            }
+            let mut dropped_buckets: Vec<String> = Vec::new();
+            routine.checks.retain(|day, stamps| {
+                if parse_date_key(day).is_none() {
+                    dropped_buckets.push(day.clone());
+                    return false;
+                }
+                if stamps.len() > MAX_CHECKS_PER_DAY as usize {
+                    stamps.truncate(MAX_CHECKS_PER_DAY as usize);
+                    repaired.push(format!(
+                        "trimmed excess checks on routine {} for {day}",
+                        routine.id
+                    ));
+                }
+                true
+            });
+            for day in dropped_buckets {
+                repaired.push(format!(
+                    "dropped checks on invalid date {day} for routine {}",
+                    routine.id
+                ));
+            }
+        }
+
+        // Same for the pomodoro: clamp its config back to defaults and make
+        // the state self-consistent, so validate() passes after a repair.
+        {
+            let config = &mut self.settings.pomodoro;
+            for (label, value, fallback) in [
+                ("focus", &mut config.focus_min, 25),
+                ("short break", &mut config.short_break_min, 5),
+                ("long break", &mut config.long_break_min, 15),
+            ] {
+                if !(1..=crate::model::pomodoro::MAX_PHASE_MINUTES).contains(value) {
+                    *value = fallback;
+                    repaired.push(format!("reset pomodoro {label} minutes to {fallback}"));
+                }
+            }
+            if !(1..=crate::model::pomodoro::MAX_CYCLES_BEFORE_LONG_BREAK)
+                .contains(&config.cycles_before_long_break)
+            {
+                config.cycles_before_long_break = 4;
+                repaired.push("reset pomodoro cycles before long break to 4".to_string());
+            }
+        }
+        if self.pomodoro.cycle == 0 {
+            self.pomodoro.cycle = 1;
+            repaired.push("reset pomodoro cycle to 1".to_string());
+        }
+        match self.pomodoro.status {
+            PomodoroStatus::Running if self.pomodoro.ends_at.is_none() => {
+                self.pomodoro.status = PomodoroStatus::Idle;
+                self.pomodoro.remaining_secs =
+                    self.settings.pomodoro.duration_secs(self.pomodoro.phase);
+                repaired.push("stopped a running pomodoro with no end time".to_string());
+            }
+            status if status != PomodoroStatus::Running && self.pomodoro.ends_at.is_some() => {
+                self.pomodoro.ends_at = None;
+                repaired.push("cleared a stale pomodoro end time".to_string());
+            }
+            _ => {}
+        }
+
+        // The pomodoro link must not dangle into a repair (or a validate
+        // right after one) when its task is gone.
+        if let Some(task_id) = &self.pomodoro.task_id
+            && !self.tasks.contains_key(task_id)
+        {
+            self.pomodoro.task_id = None;
+            repaired.push("unlinked pomodoro from its missing task".to_string());
         }
 
         self.touch();

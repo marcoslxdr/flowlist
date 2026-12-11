@@ -215,7 +215,7 @@ unsafe fn macos_calendars() -> Vec<CalendarInfo> {
             let title = string(msg_send![calendar, title]).unwrap_or_else(|| "Calendar".to_string());
             let source: *mut Object = msg_send![calendar, source];
             let source = if source.is_null() { None } else { string(msg_send![source, title]) };
-            out.push(CalendarInfo { id, title, color: event_color(calendar), source });
+            out.push(CalendarInfo { id, title, color: unsafe { event_color(calendar) }, source });
         }
     }
     let _: () = msg_send![store, release];
@@ -314,7 +314,7 @@ unsafe fn macos_events(from: NaiveDate, to: NaiveDate) -> Vec<Event> {
             let calendar_title = string(msg_send![calendar, title])
                 .unwrap_or_else(|| "Calendar".to_string());
             let calendar_id = string(msg_send![calendar, calendarIdentifier]).unwrap_or_default();
-            let color = event_color(calendar);
+            let color = unsafe { event_color(calendar) };
             events.push(Event {
                 id: string(msg_send![event, eventIdentifier])
                     .unwrap_or_else(|| format!("event:{index}")),

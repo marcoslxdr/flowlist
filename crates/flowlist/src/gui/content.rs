@@ -1975,7 +1975,11 @@ impl FlowlistApp {
                                                         self,
                                                         cx,
                                                         theme,
-                                                        "Show past and overdue",
+                                                        if self.hide_past {
+                                                            "Show past and overdue (⇧H)"
+                                                        } else {
+                                                            "Hide past (⇧H)"
+                                                        },
                                                     )
                                                     .child(widgets::toggle_chip(
                                                         theme,

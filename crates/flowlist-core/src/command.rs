@@ -2401,7 +2401,11 @@ impl Command {
                         }
                         None => db.tag_roots.insert(index, child.clone()),
                     }
-                    db.tags.get_mut(&child).unwrap().parent = parent.clone();
+                    // A corrupt child_order can name a missing tag: skip
+                    // the parent link instead of panicking mid-command.
+                    if let Some(child_tag) = db.tags.get_mut(&child) {
+                        child_tag.parent = parent.clone();
+                    }
                 }
                 if let Some(parent) = &parent {
                     if let Some(parent_tag) = db.tags.get_mut(parent) {

@@ -21,7 +21,6 @@ gpui = { version = "=0.2.2", features = ["runtime_shaders"] }
 mail-parser = "1.0"
 image = { version = "0.25.1", default-features = false, features = ["ico", "png", "jpeg"] }
 ureq = { version = "2.12", default-features = false, features = ["tls"] }
-owo-colors = "4.4"
 qrcodegen = "1.8"
 schemars = "1.2"
 serde = { version = "1.0", features = ["derive"] }
@@ -31,6 +30,12 @@ ulid = { version = "3.0", features = ["serde"] }
 unicode-segmentation = "1.12"
 unicode-width = "0.2"
 terminal_size = "0.4"
+
+# The objc crate's macros expand `cfg(cargo-clippy)` checks at every call
+# site; without this allowance they bury every real warning under ~200
+# unexpected-cfg diagnostics.
+[workspace.lints.rust]
+unexpected_cfgs = { level = "allow", check-cfg = ['cfg(feature, values("cargo-clippy"))'] }
 
 [profile.release]
 lto = "thin"

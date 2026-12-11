@@ -97,6 +97,10 @@ impl Island {
         cx: &mut Context<Self>,
     ) -> Self {
         cx.spawn(async move |this, cx| {
+            // Repaint only when what the pill shows actually changed: the
+            // library revision, or the countdown second while running.
+            // An idle island must not repaint every second forever.
+            let mut last_seen: Option<(u64, u32, &'static str, &'static str)> = None;
             loop {
                 cx.background_executor().timer(Duration::from_secs(1)).await;
                 let alive = this.update(cx, |this, cx| {
@@ -110,7 +114,19 @@ impl Island {
                     if due {
                         let _ = this.store.execute(Command::PomodoroTick);
                     }
-                    cx.notify();
+                    let signature = {
+                        let db = this.store.db();
+                        (
+                            this.store.revision(),
+                            db.pomodoro.remaining_at(at, &db.settings.pomodoro),
+                            db.pomodoro.status.slug(),
+                            db.pomodoro.phase.slug(),
+                        )
+                    };
+                    if last_seen != Some(signature) {
+                        last_seen = Some(signature);
+                        cx.notify();
+                    }
                 });
                 if alive.is_err() {
                     break;
@@ -671,9 +687,9 @@ pub(super) fn show(
                 })
                 .unwrap_or(true);
             if mismatch {
-                handle.update(app, |_, window, _| window.remove_window());
+                let _ = handle.update(app, |_, window, _| window.remove_window());
             } else {
-                handle.update(app, |view, _, cx| {
+                let _ = handle.update(app, |view, _, cx| {
                     view.theme = theme;
                     cx.notify();
                 });
@@ -715,7 +731,7 @@ pub(super) fn show(
 pub(super) fn close(app: &mut App) {
     for any in app.windows() {
         if let Some(handle) = any.downcast::<Island>() {
-            handle.update(app, |_, window, _| window.remove_window());
+            let _ = handle.update(app, |_, window, _| window.remove_window());
             break;
         }
     }
@@ -732,7 +748,7 @@ fn sync_main(
 ) {
     for any in app.windows() {
         if let Some(handle) = any.downcast::<FlowlistApp>() {
-            handle.update(app, |this, window, cx| {
+            let _ = handle.update(app, |this, window, cx| {
                 if let Some(side) = side {
                     this.island_side = side;
                 }

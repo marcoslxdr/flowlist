@@ -5,7 +5,7 @@
 ; for the arm64 architecture identifiers and the IsArm64 support function.
 
 #ifndef Version
-  #define Version "0.0.0"
+  #error Version must be passed by scripts/package-windows.ps1 (-DVersion=x.y.z); refusing to build an installer stamped 0.0.0
 #endif
 #ifndef SourceX64
   #define SourceX64 "..\..\dist\windows\stage\x64\flowlist.exe"

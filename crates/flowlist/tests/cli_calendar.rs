@@ -58,7 +58,10 @@ struct Dates {
 
 fn dates() -> Dates {
     let today = Local::now().date_naive();
-    let past = today - Duration::days(10);
+    // The last day of the previous month: always overdue, and never in the
+    // current month (today-10d lands in the current month on days 11-31,
+    // which broke the legend assertion below).
+    let past = today.with_day(1).unwrap_or(today) - Duration::days(1);
     let soon = today + Duration::days(2);
     let far = today + Duration::days(60);
     let first = far.with_day(1).unwrap();
