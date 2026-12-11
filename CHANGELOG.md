@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 0.14.2
 
 - **Daily routines.** Habits that need more than one check a day — brush
   teeth 3×, shower 2× — now live in the library. A routine carries its
