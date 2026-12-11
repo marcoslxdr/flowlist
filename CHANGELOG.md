@@ -1,5 +1,31 @@
 # Changelog
 
+## 0.14.3
+
+A hardening and performance release on top of 0.14.2, from a full audit
+of the app. No data formats change.
+
+- **`doctor` repairs through the store.** Repairs now run under the
+  library lock with validation and undo history intact (previously direct
+  unlocked saves that wiped history), and the report shows the repaired
+  state. The repair also fixes routine and pomodoro invariants, so a
+  damaged routine repairs instead of failing the library open.
+- **Faster sidebar.** Project badges and tag ordering come from
+  single-walk core counters instead of rebuilding outlines and rescanning
+  tasks per row per frame; saved perspectives run their query once per
+  frame for both the hide-empty filter and the badge; the status bar
+  counts in one pass; the side island no longer repaints every second
+  while idle.
+- **Keyboard.** Today's Hide past chip has a route: `⇧H`.
+- **Tests and CI.** CLI and MCP tests for routines/pomodoro, a `doctor`
+  CLI test, and a CI workflow running the full suite on macOS (with the
+  GUI) and Linux (headless). Compiler warnings dropped from ~276 to ~71,
+  mostly by allowing the `objc` macro's `cargo-clippy` cfg.
+- **Delivery.** The pairing file is written atomically with owner-only
+  permissions, packaging fails loudly when the DMG cannot be built, the
+  Windows installer refuses a missing version, and the pending list
+  (`flowlist.md`), backlog and README were reconciled with what shipped.
+
 ## 0.14.2
 
 - **Daily routines.** Habits that need more than one check a day — brush
