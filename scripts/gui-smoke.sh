@@ -172,15 +172,30 @@ if [ -z "$saved" ]; then
 fi
 set -- $saved; row_x=$1; row_y=$2; row_w=$3; row_h=$4
 # On a short window the saved row can sit below the sidebar fold, painted
-# underneath the footer's creation buttons. Scroll the rail down until the
-# live box clears the footer (status bar 26px + footer ~72px + slack), so
-# the right-click below lands on the row and not on a footer button.
-for _ in 1 2 3 4 5 6 7 8 9 10; do
-	if [ $((row_y + row_h)) -lt $((${wh%.*} - 110)) ]; then
+# underneath the footer's creation buttons (status bar 26px + footer ~72px
+# occupies the bottom ~98px). Wheel scrolling is not reliable from the
+# probe, so fold the Priorities section instead: its heading has a live
+# box in the test state, and folding lifts the saved row clear of the
+# footer. One fold is enough; a second click would unfold it again.
+for _ in 1 2; do
+	if [ $((row_y + row_h / 2)) -lt $((${wh%.*} - 98)) ]; then
 		break
 	fi
-	"$helpers/flowctl" scroll "$((${wx%.*} + 100))" "$((${wy%.*} + 200))" 5
-	sleep 0.4
+	prio=$(python3 - "$state" <<'PY'
+import json, sys
+try:
+    box = json.load(open(sys.argv[1])).get("sidebar_sections", {}).get("priorities")
+except (OSError, ValueError):
+    box = None
+if box:
+    print(*[int(v) for v in box])
+PY
+)
+	[ -n "$prio" ] || break
+	set -- $prio; prio_x=$1; prio_y=$2; prio_w=$3; prio_h=$4
+	focus_app
+	"$helpers/flowctl" mouse "$((${wx%.*} + prio_x + prio_w / 2))" "$((${wy%.*} + prio_y + prio_h / 2))"
+	sleep 0.5
 	saved=$(saved_box)
 	[ -n "$saved" ] || break
 	set -- $saved; row_x=$1; row_y=$2; row_w=$3; row_h=$4
@@ -189,7 +204,10 @@ row_mid_y=$((${wy%.*} + row_y + row_h / 2))
 right=$((${wx%.*} + row_x + row_w))
 menu_x=$((right - 40))
 opened=""
-for dy in 40 36 44 32 48 28; do
+# The menu opens downward normally, but flips upward when the row is near
+# the bottom of a short window (the editor sits ~90px above the pointer
+# then), so try both directions.
+for dy in -90 40 -62 36 -119 44 -23 32 48 28; do
 	for dx in 60 90 40 110; do
 		focus_app
 		"$helpers/flowctl" rightmouse "$menu_x" "$row_mid_y"
