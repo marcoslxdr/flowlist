@@ -119,6 +119,19 @@ pub struct ProjectTaskRow {
     pub depth: u32,
 }
 
+/// Open/done/total counts for one project, computed in a single tree walk
+/// with `project_outline`'s reachability rules.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct ProjectTaskCounts {
+    /// Tasks the outline without completed work would show: not completed,
+    /// and with no completed ancestor (a completed task prunes its subtree).
+    pub open: usize,
+    /// Completed tasks in the tree.
+    pub done: usize,
+    /// Every non-trashed task in the tree.
+    pub total: usize,
+}
+
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct TagRow {
     pub tag: TagId,
@@ -938,7 +951,54 @@ impl Db {
 
     /// Open (not completed) tasks in a project, including subtasks.
     pub fn project_open_count(&self, project: &ProjectId) -> usize {
-        self.tasks_in_project(project, false).len()
+        self.project_counts(project).open
+    }
+
+    /// Counts for one project from a single tree walk (see
+    /// [`ProjectTaskCounts`] for the open-count pruning rule).
+    fn project_counts(&self, project: &ProjectId) -> ProjectTaskCounts {
+        let mut counts = ProjectTaskCounts::default();
+        if let Some(project) = self.projects.get(project) {
+            for root in &project.task_order {
+                self.collect_project_counts(root, false, &mut counts);
+            }
+        }
+        counts
+    }
+
+    fn collect_project_counts(
+        &self,
+        task_id: &TaskId,
+        ancestor_completed: bool,
+        counts: &mut ProjectTaskCounts,
+    ) {
+        let Some(task) = self.tasks.get(task_id) else {
+            return;
+        };
+        if task.is_trashed() {
+            return;
+        }
+        counts.total += 1;
+        if task.completed {
+            counts.done += 1;
+        }
+        if !task.completed && !ancestor_completed {
+            counts.open += 1;
+        }
+        let below_completed = ancestor_completed || task.completed;
+        for child in &task.child_order {
+            self.collect_project_counts(child, below_completed, counts);
+        }
+    }
+
+    /// Every project's counts, one walk per project. For callers that need
+    /// all projects per frame (the sidebar badges) instead of two outline
+    /// rebuilds per project.
+    pub fn project_task_counts(&self) -> BTreeMap<ProjectId, ProjectTaskCounts> {
+        self.projects
+            .keys()
+            .map(|id| (id.clone(), self.project_counts(id)))
+            .collect()
     }
 
     /// Projects inside a folder that still want attention, matching the
@@ -969,12 +1029,8 @@ impl Db {
     }
 
     pub fn project_progress(&self, project: &ProjectId) -> (usize, usize) {
-        let all = self.tasks_in_project(project, true);
-        let done = all
-            .iter()
-            .filter(|id| self.tasks.get(*id).is_some_and(|task| task.completed))
-            .count();
-        (done, all.len())
+        let counts = self.project_counts(project);
+        (counts.done, counts.total)
     }
 
     /// True when the project has tasks but none left open, which is exactly
@@ -1339,6 +1395,39 @@ impl Db {
             .count()
     }
 
+    /// Usage counts for every tag in one pass over the tasks: each
+    /// qualifying task (open, not trashed, project not archived) counts once
+    /// toward each of its tags and every ancestor of those tags — exactly
+    /// `tag_usage_count(tag, true)` for every tag, without rescanning the
+    /// task list per tag.
+    pub fn tag_usage_counts(&self) -> BTreeMap<TagId, usize> {
+        let mut counts: BTreeMap<TagId, usize> = BTreeMap::new();
+        for task in self.tasks.values() {
+            if task.completed
+                || task.is_trashed()
+                || self.task_project_is_archived(&task.id)
+            {
+                continue;
+            }
+            let mut touched: BTreeSet<TagId> = BTreeSet::new();
+            for tag in &task.tags {
+                let mut current = Some(tag.clone());
+                let mut guard = 0;
+                while let Some(id) = current {
+                    guard += 1;
+                    if guard > 64 || !touched.insert(id.clone()) {
+                        break;
+                    }
+                    current = self.tags.get(&id).and_then(|tag| tag.parent.clone());
+                }
+            }
+            for tag in touched {
+                *counts.entry(tag).or_default() += 1;
+            }
+        }
+        counts
+    }
+
     /// Tags in sidebar order: busiest first, then case-insensitive name, with
     /// the id as a stable tie-break. `parent` selects a level of the tree.
     pub fn tags_sorted_by_usage(&self, parent: Option<&TagId>) -> Vec<TagId> {
@@ -1346,9 +1435,10 @@ impl Db {
             Some(tag) => self.tag_children(tag).to_vec(),
             None => self.tag_roots().to_vec(),
         };
+        let counts = self.tag_usage_counts();
         tags.sort_by_cached_key(|tag| {
             (
-                std::cmp::Reverse(self.tag_usage_count(tag, true)),
+                std::cmp::Reverse(counts.get(tag).copied().unwrap_or(0)),
                 self.tag_name_key(tag),
                 tag.clone(),
             )
@@ -2625,6 +2715,94 @@ mod tests {
     #[test]
     fn new_db_is_valid() {
         Db::new().validate().unwrap();
+    }
+
+    #[test]
+    fn project_counts_match_outline_semantics() {
+        let mut db = Db::new();
+        let project = db.ensure_project_path("Work").unwrap();
+        // root (completed) -> child (open, pruned from the open count)
+        // root2 (open) -> child2 (completed)
+        let root = db.add_task_to_inbox(Task::new("root"));
+        let child = db.add_task_to_inbox(Task::new("child"));
+        let root2 = db.add_task_to_inbox(Task::new("root2"));
+        let child2 = db.add_task_to_inbox(Task::new("child2"));
+        {
+            let task = db.tasks.get_mut(&root).unwrap();
+            task.project = Some(project.clone());
+            task.completed = true;
+            task.completed_at = Some(now());
+            task.child_order.push(child.clone());
+        }
+        {
+            let task = db.tasks.get_mut(&child).unwrap();
+            task.project = Some(project.clone());
+            task.parent = Some(root.clone());
+        }
+        {
+            let task = db.tasks.get_mut(&root2).unwrap();
+            task.project = Some(project.clone());
+            task.child_order.push(child2.clone());
+        }
+        {
+            let task = db.tasks.get_mut(&child2).unwrap();
+            task.project = Some(project.clone());
+            task.parent = Some(root2.clone());
+            task.completed = true;
+            task.completed_at = Some(now());
+        }
+        db.projects
+            .get_mut(&project)
+            .unwrap()
+            .task_order
+            .extend([root, root2]);
+        // add_task_to_inbox filed them in the inbox too; project tasks live
+        // in exactly one order list.
+        db.inbox_order.clear();
+
+        let counts = db.project_task_counts()[&project];
+        assert_eq!(counts.total, 4);
+        assert_eq!(counts.done, 2);
+        assert_eq!(counts.open, 1, "only root2 is open and reachable");
+        assert_eq!(db.project_progress(&project), (counts.done, counts.total));
+        assert_eq!(db.project_open_count(&project), counts.open);
+        db.validate().unwrap();
+    }
+
+    #[test]
+    fn tag_usage_counts_match_per_tag_counts() {
+        let mut db = Db::new();
+        let sub = db.ensure_tag_path("area/sub", true).unwrap();
+        let parent = db.find_tag_path("area").unwrap();
+        let t1 = db.add_task_to_inbox(Task::new("one"));
+        let t2 = db.add_task_to_inbox(Task::new("two"));
+        let t3 = db.add_task_to_inbox(Task::new("three done"));
+        db.tasks.get_mut(&t1).unwrap().tags.insert(sub.clone());
+        {
+            let tags = &mut db.tasks.get_mut(&t2).unwrap().tags;
+            tags.insert(parent.clone());
+            tags.insert(sub.clone());
+        }
+        {
+            let task = db.tasks.get_mut(&t3).unwrap();
+            task.tags.insert(parent.clone());
+            task.completed = true;
+            task.completed_at = Some(now());
+        }
+
+        let counts = db.tag_usage_counts();
+        for tag in [&parent, &sub] {
+            assert_eq!(
+                counts.get(tag).copied().unwrap_or(0),
+                db.tag_usage_count(tag, true),
+                "tag {tag}"
+            );
+        }
+        // t1 counts toward the parent via its descendant tag; t2 counts
+        // once there despite carrying both tags; t3 is completed.
+        assert_eq!(counts[&parent], 2);
+        assert_eq!(counts[&sub], 2);
+        db.validate().unwrap();
     }
 
     #[test]

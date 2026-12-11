@@ -5,7 +5,9 @@ use gpui::{
     AnyElement, Context, DragMoveEvent, IntoElement, MouseButton, Window, div, prelude::*, px,
 };
 
-use flowlist_core::db::Db;
+use std::collections::BTreeMap;
+
+use flowlist_core::db::{Db, ProjectTaskCounts};
 use flowlist_core::ids::{ContainerId, FolderId, PerspectiveId, ProjectId, TagId};
 use flowlist_core::model::{
     BuiltinPerspective, IconSpec, Perspective, Priority, ProjectStatus, SidebarOptions,
@@ -1354,22 +1356,38 @@ impl FlowlistApp {
             }));
 
         let saved = ordered_perspectives(self.store.db());
+        // One query per saved view per frame feeds both the hide-empty
+        // filter (existence) and the row badge (focus-filtered count).
+        // This used to run the filter twice: `perspective_has_tasks` via
+        // `query::run`, then the row again via `query::custom`.
         let custom: Vec<PerspectiveRow> = saved
             .into_iter()
             .filter(|perspective| {
                 !options.is_hidden(&format!("custom:{}", perspective.id))
             })
-            .filter(|perspective| {
-                perspective.pinned
-                    || !self.hide_empty_views
-                    || self.perspective_has_tasks(perspective)
+            .map(|perspective| {
+                let groups = query::custom(self.store.db(), &perspective, now());
+                let has_tasks = groups
+                    .iter()
+                    .any(|group| !group.rows.is_empty() || !group.projects.is_empty());
+                // A saved view's badge is its open-action count. Project
+                // headers can appear beside those actions, but counting
+                // them too would make one task read as two.
+                let count = groups
+                    .iter()
+                    .flat_map(|group| group.rows.iter())
+                    .filter(|task| self.focus_allows_task(&task.id))
+                    .count();
+                PerspectiveRow {
+                    id: perspective.id.clone(),
+                    name: perspective.name.clone(),
+                    pinned: perspective.pinned,
+                    icon: perspective.icon,
+                    count,
+                    has_tasks,
+                }
             })
-            .map(|perspective| PerspectiveRow {
-                id: perspective.id.clone(),
-                name: perspective.name.clone(),
-                pinned: perspective.pinned,
-                icon: perspective.icon,
-            })
+            .filter(|row| row.pinned || !self.hide_empty_views || row.has_tasks)
             .collect();
         if !custom.is_empty() {
             lower = lower.child(self.sidebar_section("saved", "SAVED", cx));
@@ -1442,7 +1460,10 @@ impl FlowlistApp {
                     ),
             );
             if self.is_open("section:library", true) {
-                lower = lower.children(self.container_rows(None, 0, cx));
+                // One walk per project for every badge this frame, instead
+                // of two outline rebuilds per project row.
+                let project_counts = self.store.db().project_task_counts();
+                lower = lower.children(self.container_rows(None, 0, &project_counts, cx));
             }
         }
 
@@ -1815,22 +1836,9 @@ impl FlowlistApp {
         let theme = self.theme;
         let active = self.view == View::Custom(row.id.clone());
         let icon_color = if active { theme.accent } else { theme.text_dim };
-        let count: usize = self
-            .store
-            .db()
-            .perspectives
-            .get(&row.id)
-            .map(|perspective| {
-                // A saved view's badge is its open-action count. Project
-                // headers can appear beside those actions, but counting them
-                // too would make one task read as two.
-                query::custom(self.store.db(), perspective, now())
-                    .iter()
-                    .flat_map(|group| group.rows.iter())
-                    .filter(|row| self.focus_allows_task(&row.id))
-                    .count()
-            })
-            .unwrap_or(0);
+        // Counted once in the SAVED section from this frame's single query
+        // run per perspective; do not re-run it here.
+        let count: usize = row.count;
         let count_key = format!("custom:{}", row.id);
         let show_count = !self
             .store
@@ -1919,6 +1927,7 @@ impl FlowlistApp {
         &self,
         parent: Option<FolderId>,
         depth: usize,
+        project_counts: &BTreeMap<ProjectId, ProjectTaskCounts>,
         cx: &mut Context<Self>,
     ) -> Vec<AnyElement> {
         let db = self.store.db();
@@ -2165,7 +2174,7 @@ impl FlowlistApp {
                             .into_any_element(),
                     );
                     if open {
-                        rows.extend(self.container_rows(Some(id), depth + 1, cx));
+                        rows.extend(self.container_rows(Some(id), depth + 1, project_counts, cx));
                     }
                 }
                 ContainerId::Project(id) => {
@@ -2176,12 +2185,13 @@ impl FlowlistApp {
                         continue;
                     }
                     let focused = self.focus_allows_project(&id);
+                    let task_counts = project_counts.get(&id).copied().unwrap_or_default();
                     let (done, total) = if focused {
-                        db.project_progress(&id)
+                        (task_counts.done, task_counts.total)
                     } else {
                         (0, 0)
                     };
-                    let open = if focused { db.project_open_count(&id) } else { 0 };
+                    let open = if focused { task_counts.open } else { 0 };
                     let badge =
                         project_badge(open, total, project.effective_kind(), project.status);
                     let show_count = !sidebar.is_count_hidden(&format!("project:{id}"));
@@ -2647,6 +2657,12 @@ struct PerspectiveRow {
     name: String,
     pinned: bool,
     icon: Option<IconSpec>,
+    /// Open-action count from the one query run this frame (see the SAVED
+    /// section in `render_sidebar`); the row must not re-run it.
+    count: usize,
+    /// Whether that same run found any rows or project headers — the
+    /// hide-empty filter's input, kept beside the count it came from.
+    has_tasks: bool,
 }
 
 trait ReviewBadge {
