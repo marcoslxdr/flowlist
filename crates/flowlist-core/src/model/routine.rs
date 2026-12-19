@@ -40,6 +40,13 @@ pub struct RoutineStatus {
     /// Consecutive completed scheduled days ending today (or yesterday when
     /// today is still in progress). Unscheduled days do not break a streak.
     pub streak: u32,
+    /// Longest run of completed scheduled days up to and including `date`.
+    pub best_streak: u32,
+    /// Scheduled days completed within the last 30 calendar days
+    /// (including `date`).
+    pub recent_completed: u32,
+    /// Scheduled days within those 30 calendar days.
+    pub recent_scheduled: u32,
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -231,10 +238,57 @@ impl Routine {
         streak
     }
 
+    /// Longest run of consecutive completed scheduled days up to `up_to`.
+    /// Unscheduled days neither extend nor break a run, mirroring `streak`.
+    pub fn best_streak(&self, up_to: NaiveDate) -> u32 {
+        let mut best = 0u32;
+        let mut run = 0u32;
+        let mut cursor = up_to;
+        for _ in 0..4_000 {
+            if self.start_date.is_some_and(|start| cursor < start) {
+                break;
+            }
+            if self.is_scheduled_on(cursor) {
+                if self.is_complete_on(cursor) {
+                    run += 1;
+                    best = best.max(run);
+                } else {
+                    run = 0;
+                }
+            }
+            match cursor.pred_opt() {
+                Some(day) => cursor = day,
+                None => break,
+            }
+        }
+        best
+    }
+
+    /// `(completed, scheduled)` over the last `days` calendar days ending
+    /// `up_to` inclusive — the denominator for a recent completion rate.
+    pub fn recent_completion(&self, up_to: NaiveDate, days: u32) -> (u32, u32) {
+        let (mut completed, mut scheduled) = (0u32, 0u32);
+        let mut cursor = up_to;
+        for _ in 0..days {
+            if self.is_scheduled_on(cursor) {
+                scheduled += 1;
+                if self.is_complete_on(cursor) {
+                    completed += 1;
+                }
+            }
+            match cursor.pred_opt() {
+                Some(day) => cursor = day,
+                None => break,
+            }
+        }
+        (completed, scheduled)
+    }
+
     pub fn status_on(&self, date: NaiveDate) -> RoutineStatus {
         let scheduled = self.is_scheduled_on(date);
         let target = if scheduled { self.checks_per_day } else { 0 };
         let done = self.checks_on(date);
+        let (recent_completed, recent_scheduled) = self.recent_completion(date, 30);
         RoutineStatus {
             date: date_key(date),
             target,
@@ -243,6 +297,9 @@ impl Routine {
             scheduled,
             complete: scheduled && done >= target && target > 0,
             streak: self.streak(date),
+            best_streak: self.best_streak(date),
+            recent_completed,
+            recent_scheduled,
         }
     }
 
@@ -379,6 +436,28 @@ mod tests {
         let status = routine.status_on(day(2026, 12, 11));
         assert!(!status.scheduled);
         assert_eq!(status.target, 0);
+    }
+
+    #[test]
+    fn best_streak_and_recent_completion_survive_a_missed_day() {
+        let mut routine = Routine::new("Read");
+        // Complete Dec 1-3 and Dec 5-6 (miss the 4th), viewed on Dec 6.
+        for date in [
+            day(2026, 12, 1),
+            day(2026, 12, 2),
+            day(2026, 12, 3),
+            day(2026, 12, 5),
+            day(2026, 12, 6),
+        ] {
+            routine.set_checks(date, 1, at(2026, 12, 6));
+        }
+        let status = routine.status_on(day(2026, 12, 6));
+        assert_eq!(status.streak, 2);
+        assert_eq!(status.best_streak, 3);
+        assert_eq!(status.recent_completed, 5);
+        // Every day is scheduled, so the 30-day window counts 30 days.
+        assert_eq!(status.recent_scheduled, 30);
+        assert_eq!(routine.recent_completion(day(2026, 12, 6), 3), (2, 3));
     }
 
     #[test]

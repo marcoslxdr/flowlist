@@ -209,9 +209,8 @@ pub fn search_value(_db: &Db, hits: &[flowlist_core::search::SearchHit]) -> Valu
 /// Library-wide settings shared by the GUI, CLI and MCP server.
 pub fn settings_value(db: &Db) -> Value {
     let settings = &db.settings;
-    let time = |value: Option<chrono::NaiveTime>| {
-        value.map(|time| time.format("%H:%M").to_string())
-    };
+    let time =
+        |value: Option<chrono::NaiveTime>| value.map(|time| time.format("%H:%M").to_string());
     json!({
         "default_review_days": settings.default_review_days,
         "show_completed_days": settings.show_completed_days,
@@ -303,6 +302,9 @@ pub fn routine_value(_db: &Db, routine: &Routine, at: chrono::DateTime<chrono::U
         "remaining_today": status.remaining,
         "complete_today": status.complete,
         "streak": status.streak,
+        "best_streak": status.best_streak,
+        "recent_completed_30d": status.recent_completed,
+        "recent_scheduled_30d": status.recent_scheduled,
         "checks_by_date": checks_by_date,
         "created_at": routine.created_at.to_rfc3339(),
         "modified_at": routine.updated_at.to_rfc3339(),
@@ -337,6 +339,7 @@ pub fn pomodoro_value(db: &Db, at: chrono::DateTime<chrono::Utc>) -> Value {
             "cycles_before_long_break": config.cycles_before_long_break,
             "auto_start_breaks": config.auto_start_breaks,
             "auto_start_focus": config.auto_start_focus,
+            "notify_on_phase_end": config.notify_on_phase_end,
         },
     })
 }

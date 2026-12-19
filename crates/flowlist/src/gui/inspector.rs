@@ -2245,6 +2245,37 @@ impl FlowlistApp {
                                 .gap_1()
                                 .child(
                                     div()
+                                        .id("focus-task-pomodoro")
+                                        .px_2()
+                                        .py_1()
+                                        .rounded_md()
+                                        .text_xs()
+                                        .text_color(theme.text_dim)
+                                        .cursor_pointer()
+                                        .hover(|style| style.bg(theme.hover))
+                                        .flow_tip(
+                                            self,
+                                            cx,
+                                            theme,
+                                            "Start a Pomodoro focus on this task",
+                                        )
+                                        .child("Focus")
+                                        .on_click(cx.listener(|this, _, _, cx| {
+                                            if let Some(id) = this.selected_one() {
+                                                this.execute(Command::PomodoroStart {
+                                                    task: Some(id),
+                                                });
+                                                this.open_view(
+                                                    View::Builtin(
+                                                        flowlist_core::model::BuiltinPerspective::Pomodoro,
+                                                    ),
+                                                    cx,
+                                                );
+                                            }
+                                        })),
+                                )
+                                .child(
+                                    div()
                                         .id("convert-task")
                                         .px_2()
                                         .py_1()

@@ -148,6 +148,7 @@ fn pomodoro_runs_through_focus_breaks_and_the_long_break() {
         cycles_before_long_break: 2,
         auto_start_breaks: false,
         auto_start_focus: false,
+        notify_on_phase_end: true,
     };
     let task_id = Command::CreateTask(NewTask::new("Write the report"))
         .apply(&mut db, at(2026, 12, 11, 0))
@@ -305,7 +306,10 @@ fn store_repair_fixes_corrupt_routine_and_pomodoro_through_the_lock() {
         fixes.iter().any(|fix| fix.contains("pomodoro focus")),
         "{fixes:?}"
     );
-    assert!(fixes.iter().any(|fix| fix.contains("pomodoro cycle")), "{fixes:?}");
+    assert!(
+        fixes.iter().any(|fix| fix.contains("pomodoro cycle")),
+        "{fixes:?}"
+    );
     store.db().validate().unwrap();
     assert_eq!(store.db().routine(&id).unwrap().checks_per_day, 1);
     assert_eq!(store.db().settings.pomodoro.focus_min, 25);

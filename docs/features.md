@@ -38,13 +38,17 @@ working domain and GUI. This page tracks what is implemented and verified.
       day (“brush teeth” 3×, “shower” 2×). Checks are stored bucketed by
       local date, a new day starts empty on its own, and progress, completion
       and streaks (unscheduled days neither count nor break a streak) are
-      derived in `flowlist-core`. Weekday mask, start/end dates and
+      derived in `flowlist-core`, along with the best streak and the 30-day
+      completion counts the panel shows. Weekday mask, start/end dates and
       pause/resume included; every check is an undoable command
 - [x] Pomodoro timer in the library: focus / short-break / long-break cycle
-      with configurable lengths, cycles-before-long-break and auto-start
-      switches, an optional linked task, and pause/resume/skip/stop/reset.
-      Only transitions write to the library — the countdown itself is derived
-      from the stored end time, so the GUI, island, CLI and MCP always agree
+      with configurable lengths, cycles-before-long-break, auto-start
+      switches and a phase-end notification switch, an optional linked
+      task, and pause/resume/skip/stop/reset. Only transitions write to
+      the library — the countdown itself is derived from the stored end
+      time, so the GUI, island, CLI and MCP always agree, and a running
+      phase schedules its end-of-phase alert with the system (macOS keeps
+      it pending after the app quits; pausing or skipping rebuilds it)
 - [x] Checklist items with add/edit/reorder/delete and progress counts
 - [x] Checklist copied unchecked when a repeating task spawns
 - [x] JSON persistence with atomic writes, backups and schema migration
@@ -158,7 +162,8 @@ working domain and GUI. This page tracks what is implemented and verified.
       `routine list [--today]`, `routine check|uncheck|set|edit|delete`
       (checks per day, weekday mask, start/end, pause/resume)
 - [x] `pomodoro status|start [--task]|pause|resume|skip|stop|unlink|reset
-      [--all]|tick|config --focus/--short/--long/--cycles/--auto-start-*`
+      [--all]|tick|config --focus/--short/--long/--cycles/--auto-start-*/
+      --notify-on-end`
 - [x] `tag add|remove|set`, `tags`
 - [x] `project add|list|status|review|edit|archive`
 - [x] `folder add|list|rename|remove|archive`
@@ -211,14 +216,23 @@ working domain and GUI. This page tracks what is implemented and verified.
       that section is open); the header reserves room for them when they are
       visible. It shows the app name, a search field and an **Add task** button
       with a plus icon, which focuses capture from any view.
-- [x] Routines panel: today's check dots (click a dot to set the count up to
-      it, click the last filled dot to step back), an inline new-routine
-      form with a checks-per-day stepper, and pause/resume/delete per row
+- [x] Routines panel: check dots for the viewed day (today, or a past day
+      stepped to with ‹ › / `[` `]` to backfill a missed check; click a dot
+      to set the count up to it, click the last filled dot to step back),
+      an inline new-routine form with a checks-per-day stepper, an inline
+      editor per routine (title, notes, checks a day, weekday chips and
+      start/end bounds in one undoable save), pause/resume/delete per row,
+      and each row's best streak, 30-day completion and a 14-day strip.
+      Keyboard: `j`/`k` move, `space` checks, `backspace` steps back, `e`
+      edits, `t` returns to today
 - [x] Pomodoro panel: large countdown with progress bar and cycle dots,
-      phase controls, “focus on the selected task”, and setup steppers for
-      focus/short/long lengths, sessions per long break and auto-start
-      switches. The status bar shows the running phase and remaining time
-      and opens the panel on click
+      phase controls, “focus on the selected task” (also a **Focus** button
+      in the task inspector), setup steppers for focus/short/long lengths,
+      sessions per long break, auto-start switches, a phase-end
+      notification switch and one-click presets (Classic 25/5, Deep 50/10,
+      Sprint 15/3, Ultradeep 90/20). `space` starts/pauses and `s` skips
+      from the keyboard. The status bar shows the running phase and
+      remaining time and opens the panel on click
 - [x] Side island: a floating pill pinned to the left or right screen edge
       (header panel button, off by default, remembered per device) showing
       the countdown, routine totals and today's count. Clicking it expands

@@ -100,6 +100,15 @@ pub struct PomodoroConfig {
     /// Begin the next focus session as soon as a break completes.
     #[serde(default)]
     pub auto_start_focus: bool,
+    /// Alert (system notification + sound) when a phase finishes, so the
+    /// user does not have to watch the countdown. Defaults on: a timer you
+    /// must stare at is not a timer.
+    #[serde(default = "default_true")]
+    pub notify_on_phase_end: bool,
+}
+
+fn default_true() -> bool {
+    true
 }
 
 fn default_focus_min() -> u32 {
@@ -127,6 +136,7 @@ impl Default for PomodoroConfig {
             cycles_before_long_break: default_cycles(),
             auto_start_breaks: false,
             auto_start_focus: false,
+            notify_on_phase_end: true,
         }
     }
 }
@@ -200,6 +210,13 @@ pub struct PomodoroState {
     pub task_id: Option<TaskId>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub started_at: Option<DateTime<Utc>>,
+    /// Total length of the phase as armed when it began. Persisted because
+    /// `started_at` is the current run segment (a pause/resume starts a new
+    /// one): without it the progress bar would restart on every resume.
+    /// Zero in libraries saved before this field existed; readers fall back
+    /// to the segment span, then the configured phase length.
+    #[serde(default)]
+    pub armed_total_secs: u32,
 }
 
 fn one() -> u32 {
@@ -217,6 +234,7 @@ impl Default for PomodoroState {
             completed_focus_sessions: 0,
             task_id: None,
             started_at: None,
+            armed_total_secs: PomodoroConfig::default().duration_secs(PomodoroPhase::Focus),
         }
     }
 }
@@ -226,6 +244,7 @@ impl PomodoroState {
     pub fn armed(config: &PomodoroConfig) -> Self {
         Self {
             remaining_secs: config.duration_secs(PomodoroPhase::Focus),
+            armed_total_secs: config.duration_secs(PomodoroPhase::Focus),
             ..Self::default()
         }
     }
@@ -256,10 +275,15 @@ impl PomodoroState {
         }
     }
 
-    /// Total seconds of the current phase, for progress rings/bars. When
-    /// running this is recovered from `ends_at - started_at` when both are
-    /// known, falling back to the configured phase length.
+    /// Total seconds of the current phase, for progress rings/bars. The
+    /// length armed when the phase began wins, so pausing and resuming
+    /// never shrinks the bar. Libraries saved before `armed_total_secs`
+    /// existed recover it from `ends_at - started_at` while running,
+    /// falling back to the configured phase length.
     pub fn phase_total_secs(&self, config: &PomodoroConfig) -> u32 {
+        if self.armed_total_secs > 0 {
+            return self.armed_total_secs;
+        }
         if let (Some(started), Some(ends)) = (self.started_at, self.ends_at)
             && self.status == PomodoroStatus::Running
             && ends > started
@@ -288,11 +312,21 @@ impl PomodoroState {
         if self.status == PomodoroStatus::Running {
             return;
         }
-        let remaining = if self.status == PomodoroStatus::Paused && self.remaining_secs > 0 {
+        let resuming = self.status == PomodoroStatus::Paused && self.remaining_secs > 0;
+        let remaining = if resuming {
             self.remaining_secs
         } else {
             config.duration_secs(self.phase)
         };
+        if !resuming || self.armed_total_secs == 0 {
+            // A fresh phase arms at the length about to run; a resume keeps
+            // the original total so progress does not restart.
+            self.armed_total_secs = if resuming {
+                config.duration_secs(self.phase)
+            } else {
+                remaining
+            };
+        }
         self.remaining_secs = remaining;
         self.ends_at = Some(at + chrono::Duration::seconds(remaining as i64));
         self.started_at = Some(at);
@@ -321,6 +355,7 @@ impl PomodoroState {
         self.status = PomodoroStatus::Idle;
         self.ends_at = None;
         self.remaining_secs = config.duration_secs(self.phase);
+        self.armed_total_secs = self.remaining_secs;
     }
 
     /// Back to a fresh set: focus phase, cycle 1, no completions, no task.
@@ -347,7 +382,15 @@ impl PomodoroState {
     }
 
     /// Skip the current phase. A skipped focus does not count as completed.
+    /// Skipping while idle changes nothing: there is no phase to leave.
     pub fn skip(&mut self, config: &PomodoroConfig, at: DateTime<Utc>) -> PomodoroEvent {
+        if self.status == PomodoroStatus::Idle {
+            return PomodoroEvent::Advanced {
+                from: self.phase,
+                to: self.phase,
+                counted: false,
+            };
+        }
         self.advance(config, at, false)
     }
 
@@ -390,6 +433,7 @@ impl PomodoroState {
         }
         self.phase = to;
         self.remaining_secs = config.duration_secs(to);
+        self.armed_total_secs = self.remaining_secs;
         self.ends_at = None;
         let auto = match to {
             PomodoroPhase::Focus => config.auto_start_focus,
@@ -472,6 +516,7 @@ mod tests {
             cycles_before_long_break: 2,
             auto_start_breaks: false,
             auto_start_focus: false,
+            notify_on_phase_end: true,
         }
     }
 
@@ -567,6 +612,32 @@ mod tests {
         assert_eq!(state.remaining_secs, 5 * 60);
         assert_eq!(state.status, PomodoroStatus::Idle);
         state.reset(&cfg);
+        assert_eq!(state, PomodoroState::armed(&cfg));
+    }
+
+    #[test]
+    fn pause_and_long_resume_keeps_the_phase_total_for_progress() {
+        let cfg = config();
+        let mut state = PomodoroState::armed(&cfg);
+        state.start(&cfg, at(0), None);
+        state.pause(at(5 * 60));
+        // Resume an hour later: the bar must still span the full 25 minutes,
+        // not just the resumed segment.
+        state.start(&cfg, at(65 * 60), None);
+        assert_eq!(state.phase_total_secs(&cfg), 25 * 60);
+        assert_eq!(state.remaining_at(at(70 * 60), &cfg), 15 * 60);
+        assert!(
+            (state.progress_at(at(70 * 60), &cfg) - 0.4).abs() < 0.001,
+            "{}",
+            state.progress_at(at(70 * 60), &cfg)
+        );
+    }
+
+    #[test]
+    fn skipping_while_idle_does_not_advance() {
+        let cfg = config();
+        let mut state = PomodoroState::armed(&cfg);
+        state.skip(&cfg, at(10));
         assert_eq!(state, PomodoroState::armed(&cfg));
     }
 

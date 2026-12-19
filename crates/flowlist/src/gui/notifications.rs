@@ -305,7 +305,9 @@ pub fn install() {
         }
         set_app_id();
         if let Err(error) = crate::win_shortcut::ensure() {
-            set_last_error(format!("Could not register the notification shortcut: {error}"));
+            set_last_error(format!(
+                "Could not register the notification shortcut: {error}"
+            ));
         }
     }
 }
@@ -335,8 +337,10 @@ pub fn clear() {
 }
 
 /// Rebuild the pending reminders from the current library. Returns how many
-/// were scheduled.
-pub fn schedule(db: &Db) -> usize {
+/// were scheduled. The pomodoro phase-end alert is always included when its
+/// switch is on, even with due-date reminders off: a running timer asked to
+/// be told when it finishes.
+pub fn schedule(db: &Db, include_due_reminders: bool) -> usize {
     clear();
     #[cfg(target_os = "macos")]
     unsafe {
@@ -351,7 +355,7 @@ pub fn schedule(db: &Db) -> usize {
         if center.is_null() {
             return 0;
         }
-        let pending = reminders(db, now());
+        let pending = reminders(db, now(), include_due_reminders);
         let mut scheduled = 0usize;
         for reminder in pending {
             let content: *mut Object = msg_send![class!(UNMutableNotificationContent), new];
@@ -398,7 +402,7 @@ pub fn schedule(db: &Db) -> usize {
     {
         // Windows toasts are delivered by this process while it runs. The
         // queue is rebuilt from the library and drained by `tick`.
-        let pending = reminders(db, now());
+        let pending = reminders(db, now(), include_due_reminders);
         let count = pending.len();
         if let Ok(mut queue) = PENDING.lock() {
             *queue = pending;
@@ -430,9 +434,7 @@ pub fn tick() {
             let payload = root
                 .as_ref()
                 .map(|root| crate::toast_payload::encode(root, task));
-            if let Err(error) =
-                show_toast(&reminder.title, &reminder.body, payload.as_deref())
-            {
+            if let Err(error) = show_toast(&reminder.title, &reminder.body, payload.as_deref()) {
                 set_last_error(format!("Could not show a notification: {error}"));
             }
         }
@@ -589,9 +591,75 @@ struct Reminder {
 /// generated from the global default switches, per-item removals, relative
 /// alerts and absolute custom times. Pure, so the rules can be tested without
 /// macOS.
-fn reminders(db: &Db, reference: chrono::DateTime<chrono::Utc>) -> Vec<Reminder> {
+fn reminders(
+    db: &Db,
+    reference: chrono::DateTime<chrono::Utc>,
+    include_due_reminders: bool,
+) -> Vec<Reminder> {
     let settings = &db.settings;
     let mut pending = Vec::new();
+    if include_due_reminders {
+        push_due_reminders(db, settings, reference, &mut pending);
+    }
+    push_pomodoro_reminder(db, reference, &mut pending);
+    pending.sort_by_key(|reminder| reminder.at);
+    pending
+}
+
+/// The alert for a running pomodoro phase, at its stored end time. macOS
+/// keeps it pending after the app quits (the timer state is in the library,
+/// so the next launch or tick reconciles it); Windows drains it from the
+/// queue while the app runs. Pausing, skipping or stopping rebuilds the
+/// schedule and this entry disappears with the old end time.
+fn push_pomodoro_reminder(
+    db: &Db,
+    reference: chrono::DateTime<chrono::Utc>,
+    pending: &mut Vec<Reminder>,
+) {
+    use flowlist_core::model::{PomodoroPhase, PomodoroStatus};
+    let state = &db.pomodoro;
+    if !db.settings.pomodoro.notify_on_phase_end || state.status != PomodoroStatus::Running {
+        return;
+    }
+    let Some(ends_at) = state.ends_at else {
+        return;
+    };
+    if ends_at <= reference {
+        return;
+    }
+    let linked = state
+        .task_id
+        .as_ref()
+        .and_then(|id| db.tasks.get(id))
+        .map(|task| task.title.clone());
+    let (title, tail) = match state.phase {
+        PomodoroPhase::Focus => (
+            "Pomodoro — focus finished".to_string(),
+            "Time for a break".to_string(),
+        ),
+        PomodoroPhase::ShortBreak | PomodoroPhase::LongBreak => (
+            "Pomodoro — break finished".to_string(),
+            "Ready for the next focus".to_string(),
+        ),
+    };
+    let body = match linked {
+        Some(title) => format!("{title} · {tail}"),
+        None => tail,
+    };
+    pending.push(Reminder {
+        key: "pomodoro.phase".to_string(),
+        title,
+        body,
+        at: ends_at,
+    });
+}
+
+fn push_due_reminders(
+    db: &Db,
+    settings: &Settings,
+    reference: chrono::DateTime<chrono::Utc>,
+    mut pending: &mut Vec<Reminder>,
+) {
     for task in db.tasks.values() {
         if task.completed || task.is_trashed() || !db.task_project_is_open(&task.id) {
             continue;
@@ -641,8 +709,6 @@ fn reminders(db: &Db, reference: chrono::DateTime<chrono::Utc>) -> Vec<Reminder>
             reference,
         );
     }
-    pending.sort_by_key(|reminder| reminder.at);
-    pending
 }
 
 fn item_tags(db: &Db, tags: &std::collections::BTreeSet<flowlist_core::ids::TagId>) -> Vec<String> {
@@ -963,7 +1029,7 @@ mod tests {
         db.add_task_to_inbox(date_only);
         db.add_task_to_inbox(past);
 
-        let pending = reminders(&db, reference);
+        let pending = reminders(&db, reference, true);
         assert_eq!(pending.len(), 2);
         let date_only_reminder = pending
             .iter()
@@ -1000,7 +1066,7 @@ mod tests {
         ];
         db.add_task_to_inbox(custom);
 
-        let pending = reminders(&db, reference);
+        let pending = reminders(&db, reference, true);
         assert_eq!(pending.len(), 3);
         assert!(
             pending
@@ -1025,7 +1091,7 @@ mod tests {
             .unwrap()
             .removed_notifications
             .insert(DefaultNotification::Due);
-        let remaining = reminders(&db, reference);
+        let remaining = reminders(&db, reference, true);
         assert_eq!(remaining.len(), 2);
         assert!(
             remaining
@@ -1063,7 +1129,7 @@ mod tests {
         item.estimate_min = Some(30);
         db.add_task_to_inbox(item);
 
-        let pending = reminders(&db, reference);
+        let pending = reminders(&db, reference, true);
         assert_eq!(pending.len(), 4);
         assert!(pending.iter().any(|r| r.body.contains("Latest start")));
         assert!(pending.iter().any(|r| r.body.contains("Available")));
@@ -1075,7 +1141,7 @@ mod tests {
         task.removed_notifications
             .insert(flowlist_core::model::DefaultNotification::Due);
         assert!(
-            !reminders(&db, reference)
+            !reminders(&db, reference, true)
                 .iter()
                 .any(|r| r.body.contains("Due"))
         );
@@ -1099,7 +1165,7 @@ mod tests {
         ));
         db.add_project(project);
 
-        let pending = reminders(&db, reference);
+        let pending = reminders(&db, reference, true);
         assert!(
             pending
                 .iter()
@@ -1142,6 +1208,38 @@ mod tests {
         in_archived.project = Some(archived_id);
         db.tasks.insert(in_archived.id.clone(), in_archived);
 
-        assert!(reminders(&db, reference).is_empty());
+        assert!(reminders(&db, reference, true).is_empty());
+    }
+
+    #[test]
+    fn pomodoro_phase_end_is_reminded_even_with_due_reminders_off() {
+        use flowlist_core::model::{PomodoroConfig, PomodoroState, PomodoroStatus};
+        let reference = chrono::DateTime::from_timestamp(1_700_000_000, 0).unwrap();
+        let mut db = Db::new();
+        let config = PomodoroConfig::default();
+        let mut state = PomodoroState::armed(&config);
+        state.start(&config, reference, None);
+        assert_eq!(state.status, PomodoroStatus::Running);
+        db.pomodoro = state;
+
+        let with_due = reminders(&db, reference, true);
+        let pomo: Vec<_> = with_due
+            .iter()
+            .filter(|r| r.key == "pomodoro.phase")
+            .collect();
+        assert_eq!(pomo.len(), 1);
+        assert!(pomo[0].title.contains("focus finished"));
+        assert_eq!(pomo[0].at, reference + chrono::Duration::minutes(25));
+
+        // Due reminders off: the phase-end alert stays.
+        let without_due = reminders(&db, reference, false);
+        assert!(without_due.iter().any(|r| r.key == "pomodoro.phase"));
+
+        // Pausing or switching the alert off removes it.
+        db.pomodoro.pause(reference);
+        assert!(reminders(&db, reference, false).is_empty());
+        db.pomodoro.start(&config, reference, None);
+        db.settings.pomodoro.notify_on_phase_end = false;
+        assert!(reminders(&db, reference, false).is_empty());
     }
 }

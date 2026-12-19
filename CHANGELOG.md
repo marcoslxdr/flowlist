@@ -1,5 +1,26 @@
 # Changelog
 
+## Unreleased
+
+- **Pomodoro phase-end alerts.** A running phase now schedules a system
+  notification (with sound) for its end time when **Notify at phase end**
+  is on (default; `flowlist pomodoro config --notify-on-end`), independent
+  of the due-date reminder switches. macOS keeps it pending after the app
+  quits; pause/skip/stop rebuilds it. The panel gained one-click presets
+  (Classic 25/5, Deep 50/10, Sprint 15/3, Ultradeep 90/20), a phase-
+  coloured chip, `space`/`s` keyboard controls, and the progress bar no
+  longer restarts after a pause/resume.
+- **Routines you can edit and backfill.** Each routine now has an inline
+  editor on the Routines panel (title, notes, checks a day, weekdays,
+  start/end) saved as one undoable step, ‹ › date navigation to tick a
+  missed past day, best-streak and 30-day completion stats with a 14-day
+  strip per row, and full keyboard control (`j`/`k`, `space`, `backspace`,
+  `e`, `[`/`]`, `t`).
+- **Focus from the inspector.** A **Focus** button in the task inspector
+  starts a Pomodoro on that task and opens the timer panel.
+- **Routine status stats.** `RoutineStatus` and the routine JSON now carry
+  `best_streak` and the 30-day completion counts alongside `streak`.
+
 ## 0.14.3
 
 A hardening and performance release on top of 0.14.2, from a full audit

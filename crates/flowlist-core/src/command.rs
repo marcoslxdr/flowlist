@@ -2719,6 +2719,7 @@ impl Command {
                     crate::model::PomodoroStatus::Idle | crate::model::PomodoroStatus::Finished
                 ) {
                     db.pomodoro.remaining_secs = config.duration_secs(db.pomodoro.phase);
+                    db.pomodoro.armed_total_secs = db.pomodoro.remaining_secs;
                 }
                 db.touch();
                 outcome.message = Some("Pomodoro settings updated".to_string());

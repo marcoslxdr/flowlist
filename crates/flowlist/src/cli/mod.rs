@@ -824,6 +824,9 @@ pub struct PomodoroConfigArgs {
     /// Auto-start the next focus after a break.
     #[arg(long)]
     pub auto_start_focus: Option<bool>,
+    /// Alert with a system notification when a phase finishes.
+    #[arg(long)]
+    pub notify_on_end: Option<bool>,
 }
 
 #[derive(Args, Debug, Clone)]
@@ -5110,7 +5113,7 @@ fn print_pomodoro(store: &Store, cli: &Cli, paint: &Paint) -> Result<()> {
     println!(
         "  {}",
         paint.dim(&format!(
-            "Focus {}m · short break {}m · long break {}m · long break every {} · auto-start breaks {} · auto-start focus {}",
+            "Focus {}m · short break {}m · long break {}m · long break every {} · auto-start breaks {} · auto-start focus {} · notify at phase end {}",
             config.focus_min,
             config.short_break_min,
             config.long_break_min,
@@ -5121,6 +5124,11 @@ fn print_pomodoro(store: &Store, cli: &Cli, paint: &Paint) -> Result<()> {
                 "off"
             },
             if config.auto_start_focus {
+                "on"
+            } else {
+                "off"
+            },
+            if config.notify_on_phase_end {
                 "on"
             } else {
                 "off"
@@ -5153,7 +5161,8 @@ fn cmd_pomodoro(cli: &Cli, args: PomodoroArgs, paint: &Paint) -> Result<()> {
                 && config_args.long.is_none()
                 && config_args.cycles.is_none()
                 && config_args.auto_start_breaks.is_none()
-                && config_args.auto_start_focus.is_none();
+                && config_args.auto_start_focus.is_none()
+                && config_args.notify_on_end.is_none();
             if all_none {
                 return print_pomodoro(&store, cli, paint);
             }
@@ -5175,6 +5184,9 @@ fn cmd_pomodoro(cli: &Cli, args: PomodoroArgs, paint: &Paint) -> Result<()> {
             }
             if let Some(auto) = config_args.auto_start_focus {
                 config.auto_start_focus = auto;
+            }
+            if let Some(notify) = config_args.notify_on_end {
+                config.notify_on_phase_end = notify;
             }
             let outcome = store.execute(CoreCommand::PomodoroSetConfig { config })?;
             if !cli.json

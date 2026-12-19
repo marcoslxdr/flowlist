@@ -29,12 +29,19 @@ reach them without the mouse.
 
 The Pomodoro panel's controls are labelled text buttons (Start, Pause,
 Resume, Skip, Stop, Reset set, Unlink task) and its setup steppers are
-± buttons with the current value in text. The Routines panel's per-check
-dots are pointer targets; the same checks are reachable without the mouse
-through `flowlist routine check|uncheck|set` and the MCP routine tools,
-and each dot click is one undoable step (`⌘Z`). The island mirrors the
-pomodoro controls and routine dots as labelled buttons on its card, and
-collapses when the pointer leaves it — no keyboard trap either way.
+± buttons with the current value in text. From the keyboard, `space`
+starts/pauses/resumes and `s` skips the phase while the panel is open;
+the presets and switches are labelled buttons. The Routines panel's
+per-check dots are pointer targets, but the whole panel also works from
+the keyboard: `j`/`k` move between routines, `space` adds a check,
+`backspace` steps one back, `e` opens the inline editor (Tab moves
+between its fields, Enter saves, Esc cancels), `[`/`]` step the viewed
+day for backfilling and `t` returns to today. The same checks remain
+reachable through `flowlist routine check|uncheck|set` and the MCP
+routine tools, and each check is one undoable step (`⌘Z`). The island
+mirrors the pomodoro controls and routine dots as labelled buttons on
+its card, and collapses when the pointer leaves it — no keyboard trap
+either way.
 
 ### Quick capture panel
 

@@ -220,6 +220,15 @@ integrations are tracked separately and are not part of this phase.
       Pomodoro panel and status-bar countdown, plus a floating side island
       pinned to the left or right screen edge showing the countdown,
       today's routine checks and the next due task, expandable on click.
+- [x] **Pomodoro/routine polish (Phase 1)** — phase-end system alerts
+      scheduled from the stored end time (independent of due reminders),
+      timer presets, panel keyboard routes (`space`/`s`), a Focus button
+      in the task inspector, the pause/resume progress fix, an inline
+      routine editor (weekdays/start/end/notes), past-day backfilling,
+      best-streak/30-day stats with a 14-day strip, and routine panel
+      keyboard control. Still open: a pomodoro session log with per-task
+      actual time, routine reminder times/skip dates, and Android
+      Pomodoro/Routines parity.
 - [ ] **Capture integrations** — Mail Drop, Mac clippings, Mac share, and
       OmniOutliner or plain-text outline paste with hierarchy preserved.
       Outline paste landed (2026-12-02): `⌘⇧V` in the task list and the

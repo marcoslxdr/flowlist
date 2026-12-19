@@ -236,6 +236,7 @@ pub enum FocusArea {
     Checklist,
     ChecklistList,
     RoutineTitle,
+    RoutineEdit,
     Modal,
 }
 
@@ -1258,6 +1259,21 @@ pub struct FlowlistApp {
     routine_title: text::TextBuffer,
     /// Checks-per-day chosen for that inline routine form.
     routine_draft_checks: u32,
+    /// The date the Routines panel is showing (today, or a past day being
+    /// backfilled). Never ahead of today.
+    routine_view_date: chrono::NaiveDate,
+    /// Keyboard cursor into today's scheduled routines on the panel.
+    routine_cursor: usize,
+    /// Routine being edited inline on the Routines panel, if any.
+    editing_routine: Option<flowlist_core::ids::RoutineId>,
+    routine_edit_title: text::TextBuffer,
+    routine_edit_notes: text::TextBuffer,
+    routine_edit_start: text::TextBuffer,
+    routine_edit_end: text::TextBuffer,
+    routine_edit_checks: u32,
+    routine_edit_weekdays: u8,
+    /// Which edit buffer holds keyboard focus: 0 title, 1 notes, 2 start, 3 end.
+    routine_edit_field: usize,
     /// Whether the floating side island window is open on this device.
     island_open: bool,
     /// Which screen edge the island hugs.
@@ -1820,6 +1836,16 @@ impl FlowlistApp {
             checklist_buffer: text::TextBuffer::empty(),
             routine_title: text::TextBuffer::empty(),
             routine_draft_checks: 1,
+            routine_view_date: local_date(now()),
+            routine_cursor: 0,
+            editing_routine: None,
+            routine_edit_title: text::TextBuffer::empty(),
+            routine_edit_notes: text::TextBuffer::empty(),
+            routine_edit_start: text::TextBuffer::empty(),
+            routine_edit_end: text::TextBuffer::empty(),
+            routine_edit_checks: 1,
+            routine_edit_weekdays: flowlist_core::model::routine::EVERY_DAY,
+            routine_edit_field: 0,
             island_open: session.island_open.unwrap_or(false),
             island_side: session
                 .island_side
@@ -2050,14 +2076,22 @@ impl FlowlistApp {
             self.notification_permission = permission;
             cx.notify();
         }
-        if self.due_notifications
+        // A running pomodoro with its phase-end alert on also earns the
+        // permission prompt: it asked to be told when the phase finishes,
+        // independently of the due-date reminder switches.
+        let pomodoro_wants_alerts = {
+            let db = self.store.db();
+            db.pomodoro.status == flowlist_core::model::PomodoroStatus::Running
+                && db.settings.pomodoro.notify_on_phase_end
+        };
+        if (self.due_notifications || pomodoro_wants_alerts)
             && permission == notifications::Permission::NotDetermined
             && !self.notification_requested
         {
             notifications::request_permission();
             self.notification_requested = true;
         }
-        if !self.due_notifications || !permission.allowed() {
+        if !permission.allowed() {
             if self.notified_revision.take().is_some() {
                 notifications::clear();
                 if self.notification_scheduled != 0 {
@@ -2071,7 +2105,7 @@ impl FlowlistApp {
         if self.notified_revision == Some(revision) {
             return;
         }
-        let count = notifications::schedule(self.store.db());
+        let count = notifications::schedule(self.store.db(), self.due_notifications);
         self.notified_revision = Some(revision);
         if self.notification_scheduled != count {
             self.notification_scheduled = count;
@@ -9188,6 +9222,7 @@ impl FlowlistApp {
                 | FocusArea::TagInput
                 | FocusArea::Checklist
                 | FocusArea::RoutineTitle
+                | FocusArea::RoutineEdit
         ) {
             if self.focus == FocusArea::Field
                 && self.editing == Some(EditField::Notes)
@@ -9323,6 +9358,21 @@ impl FlowlistApp {
                     BufferKey::Ignored => {}
                 }
             }
+        }
+
+        // The Pomodoro and Routines panels have no task list behind them, so
+        // their keys mean timer / routine actions here rather than the vim
+        // grammar below (where `s` saves the session and `space` completes
+        // the selected task). Text fields and modals returned earlier.
+        if self.focus == FocusArea::Content
+            && self.modal.is_none()
+            && !command_modifier(&mods)
+            && !mods.control
+            && !mods.alt
+            && self.handle_focus_panel_key(stroke.key.as_str(), cx)
+        {
+            window.focus(&self.focus_handle);
+            return;
         }
 
         // ⌘⇧V turns a pasted outline into a tree of tasks. A plain ⌘V stays
@@ -10814,6 +10864,12 @@ impl FlowlistApp {
             FocusArea::TagInput => Some(&mut self.tag_buffer),
             FocusArea::Checklist => Some(&mut self.checklist_buffer),
             FocusArea::RoutineTitle => Some(&mut self.routine_title),
+            FocusArea::RoutineEdit => match self.routine_edit_field {
+                0 => Some(&mut self.routine_edit_title),
+                1 => Some(&mut self.routine_edit_notes),
+                2 => Some(&mut self.routine_edit_start),
+                _ => Some(&mut self.routine_edit_end),
+            },
             FocusArea::Modal => {
                 let index = self.modal_focus;
                 self.modal.as_mut().and_then(|modal| modal.field_mut(index))
@@ -10834,6 +10890,7 @@ impl FlowlistApp {
             FocusArea::TagInput => self.add_tag_from_buffer(cx),
             FocusArea::Checklist => self.commit_checklist(cx),
             FocusArea::RoutineTitle => self.commit_routine_title(cx),
+            FocusArea::RoutineEdit => self.commit_routine_edit(cx),
             FocusArea::Modal => self.commit_modal(cx),
             FocusArea::Content | FocusArea::Sidebar | FocusArea::ChecklistList => {}
         }
@@ -10859,6 +10916,9 @@ impl FlowlistApp {
             }
             FocusArea::RoutineTitle => {
                 self.routine_title.clear();
+            }
+            FocusArea::RoutineEdit => {
+                self.editing_routine = None;
             }
             FocusArea::Modal => {
                 self.close_modal(cx);
@@ -10924,6 +10984,14 @@ impl FlowlistApp {
                     return;
                 }
                 self.begin_edit(next, cx);
+            }
+            FocusArea::RoutineEdit => {
+                self.routine_edit_field = if backwards {
+                    (self.routine_edit_field + 3) % 4
+                } else {
+                    (self.routine_edit_field + 1) % 4
+                };
+                cx.notify();
             }
             FocusArea::TagInput | FocusArea::RoutineTitle => {
                 self.focus = FocusArea::Content;
